@@ -431,4 +431,12 @@ def favicon():
     return FileResponse(STATIC / "favicon.png")
 
 
-app.mount("/static", StaticFiles(directory=STATIC), name="static")
+class _StaticSansCache(StaticFiles):
+    """Le navigateur revérifie toujours le JS/CSS : une mise à jour se voit au premier rechargement."""
+    async def get_response(self, path, scope):
+        r = await super().get_response(path, scope)
+        r.headers["Cache-Control"] = "no-cache"
+        return r
+
+
+app.mount("/static", _StaticSansCache(directory=STATIC), name="static")
