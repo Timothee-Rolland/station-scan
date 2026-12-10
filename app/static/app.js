@@ -223,6 +223,8 @@
     afficher("verif");
     $("verif-apercu").src = p.apercu;
     $("verif-detail").src = p.detail;
+    $("verif-apercu").onclick = function () { Visionneuse.ouvrir(p.apercu, p.id); };
+    $("verif-detail").onclick = function () { Visionneuse.ouvrir(p.apercu, p.id); };
     $("verif-resume").innerHTML = "<p class='fort'></p>";
     $("verif-resume").querySelector("p").textContent = resumeTexte(o);
     var ul = $("verif-controles"); ul.innerHTML = "";

@@ -100,7 +100,7 @@
   <!-- VERIFICATION -->
   <section id="ecran-verif" class="ecran" hidden>
     <div class="verif">
-      <figure class="image-entiere"><img id="verif-apercu" alt="Scan de l'œuvre"></figure>
+      <figure class="image-entiere"><img id="verif-apercu" alt="Scan de l'œuvre"><figcaption>Touchez l'image pour l'agrandir</figcaption></figure>
       <div class="verif-infos">
         <div class="carte resume" id="verif-resume"></div>
         <h2>Détail en taille réelle</h2>
@@ -170,6 +170,20 @@
   </form>
 </dialog>
 
+<!-- Visionneuse plein écran -->
+<div id="visionneuse" class="visionneuse" hidden>
+  <div class="scene" id="vis-scene">
+    <img id="vis-image" alt="" draggable="false">
+    <img id="vis-hd" alt="" draggable="false" hidden>
+  </div>
+  <div class="vis-barre">
+    <span id="vis-aide">Pincez ou touchez deux fois pour zoomer</span>
+    <button class="btn" id="vis-fermer">Fermer</button>
+  </div>
+  <div id="vis-charge" class="vis-charge" hidden>Chargement du détail…</div>
+</div>
+
+<script src="/static/visionneuse.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

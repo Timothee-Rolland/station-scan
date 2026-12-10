@@ -66,3 +66,14 @@ def test_reprise_et_annulation(client):
 
 def test_chemin_media_protege(client):
     assert client.get("/media/../../etc/passwd").status_code == 404
+
+
+def test_zoom_pleine_definition(client):
+    o = client.post("/api/oeuvres", json={"format": "a3"}).json()
+    client.post(f"/api/oeuvres/{o['id']}/scanner")
+    o = attendre(client, o["id"])
+    pid = o["parties"][0]["id"]
+    r = client.get(f"/api/parties/{pid}/zone?x0=0.25&y0=0.25&x1=0.5&y1=0.5&largeur=400")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    client.post(f"/api/oeuvres/{o['id']}/valider")
+    assert client.get(f"/api/parties/{pid}/zone?x0=0&y0=0&x1=1&y1=1").status_code == 200

@@ -111,3 +111,36 @@ def archiver(source: Path, boite: tuple[int, int, int, int], dpi: int,
             t = dest.with_suffix(".tmp.webp")
             v.convert("RGB").save(t, "WEBP", quality=82)
             t.replace(dest)
+
+
+_cache: dict = {}
+
+
+def zone(source: Path, boite: tuple[int, int, int, int], fx0: float, fy0: float,
+         fx1: float, fy1: float, largeur: int) -> bytes:
+    """Morceau de l'œuvre en pleine définition, pour le zoom de la visionneuse.
+
+    fx/fy : fractions (0 à 1) de l'œuvre recadrée ; largeur : taille voulue à l'écran.
+    Le dernier original ouvert reste en mémoire pour que les zooms suivants soient rapides.
+    """
+    import io
+    cle = str(source)
+    if cle not in _cache:
+        _cache.clear()
+        with Image.open(source) as img:
+            img = ImageOps.exif_transpose(img)
+            img.load()
+        _cache[cle] = img
+    img = _cache[cle]
+    x0, y0, x1, y1 = boite
+    w, h = x1 - x0, y1 - y0
+    fx0, fy0 = max(0.0, fx0), max(0.0, fy0)
+    fx1, fy1 = min(1.0, fx1), min(1.0, fy1)
+    morceau = img.crop((x0 + int(fx0 * w), y0 + int(fy0 * h), x0 + int(fx1 * w), y0 + int(fy1 * h)))
+    largeur = max(50, min(largeur, 3000))
+    if morceau.width > largeur:
+        morceau = morceau.resize((largeur, max(1, round(morceau.height * largeur / morceau.width))),
+                                 Image.Resampling.LANCZOS)
+    out = io.BytesIO()
+    morceau.convert("RGB").save(out, "JPEG", quality=88)
+    return out.getvalue()

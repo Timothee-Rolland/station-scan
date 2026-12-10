@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -352,6 +352,33 @@ def catalogue(limite: int = 60):
 
 
 # ---------- fichiers ----------
+
+@app.get("/api/parties/{pid}/zone")
+def zone(pid: int, x0: float, y0: float, x1: float, y1: float, largeur: int = 1200):
+    """Zoom de la visionneuse : un morceau du scan en pleine définition."""
+    with db.tx() as c:
+        p = c.execute("SELECT * FROM parties WHERE id=?", (pid,)).fetchone()
+        if not p:
+            raise HTTPException(404)
+        code = c.execute("SELECT code FROM oeuvres WHERE id=?", (p["oeuvre_id"],)).fetchone()["code"]
+    ctrl = json.loads(p["controles"])
+    source = Path(p["fichier"]) if p["fichier"] else None
+    boite = tuple(ctrl.get("_boite", (0, 0, 0, 0)))
+    if code:  # après validation : l'original recadré est dans les archives
+        arch = config.ARCHIVE_DIR / code
+        cands = [arch / f"{code}-p{p['numero']}.jpg", arch / f"{code}.jpg"]
+        source = next((x for x in cands if x.exists()), None)
+        if source:
+            from PIL import Image
+            with Image.open(source) as im:
+                boite = (0, 0, im.width, im.height)
+    if not source or not source.exists():
+        raise HTTPException(404)
+    if x1 <= x0 or y1 <= y0:
+        raise HTTPException(422)
+    return Response(imaging.zone(source, boite, x0, y0, x1, y1, largeur), media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=3600"})
+
 
 @app.get("/media/{chemin:path}")
 def media(chemin: str):

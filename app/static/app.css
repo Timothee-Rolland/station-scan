@@ -148,3 +148,19 @@ input[type=number] { height: var(--tactile); -moz-appearance: textfield; }
 input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 #btn-vers[aria-pressed="true"]::before { content: "✓ "; }
 #btn-vers { min-height: var(--tactile); }
+
+.image-entiere img, .detail img { cursor: zoom-in; }
+.image-entiere figcaption { text-align: center; font-size: 15px; color: var(--discret); padding: 6px 0 2px; }
+
+/* Visionneuse */
+.visionneuse { position: fixed; inset: 0; z-index: 30; background: #111; touch-action: none; overflow: hidden;
+  -webkit-user-select: none; user-select: none; }
+.visionneuse .scene { position: absolute; inset: 0; }
+.visionneuse img { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; pointer-events: none; }
+.vis-barre { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 12px;
+  padding: 12px 16px calc(12px + var(--bas)); background: linear-gradient(transparent, rgba(0,0,0,.7)); color: #eee; font-size: 16px; }
+.vis-barre span { flex: 1; }
+.vis-barre .btn { width: auto; min-width: 120px; }
+.vis-charge { position: absolute; top: calc(12px + env(safe-area-inset-top, 0)); left: 50%; transform: translateX(-50%);
+  background: rgba(0,0,0,.6); color: #fff; padding: 6px 14px; border-radius: 999px; font-size: 15px; }
+@media (min-width: 1100px) { .vis-barre .btn { cursor: pointer; } .visionneuse { cursor: grab; } }
