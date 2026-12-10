@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installation de la station sur un Raspberry Pi OS Lite 64 bits déjà démarré sur le SSD.
-# Sur le Pi :  curl -fsSL https://raw.githubusercontent.com/... ne marche pas (dépôt privé), donc :
+# Le dépôt étant privé, copier d'abord ce script sur le Pi depuis le Mac :
 #   scp deploy/install.sh <user>@atelier.local:  puis  sudo bash install.sh
 # Le script peut être relancé sans risque : il reprend là où il s'était arrêté.
 set -euo pipefail
