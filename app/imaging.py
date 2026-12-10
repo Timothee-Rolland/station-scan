@@ -96,20 +96,26 @@ def preparer_verification(source: Path, dpi: int, dossier: Path, base: str) -> t
 
 
 def archiver(source: Path, boite: tuple[int, int, int, int], dpi: int,
-             p_original: Path, p_web_dir: Path, base: str) -> None:
-    """À la validation : original recadré en haute qualité + versions web WebP."""
+             p_original: Path, p_web_dir: Path, base: str, exif=None, xmp: bytes = b"") -> None:
+    """À la validation : original recadré en haute qualité + versions web WebP,
+    avec les métadonnées de l'œuvre (EXIF + XMP) dans chaque fichier."""
+    meta = {}
+    if exif is not None:
+        meta["exif"] = exif.tobytes()
+    if xmp:
+        meta["xmp"] = xmp
     with Image.open(source) as img:
         img = ImageOps.exif_transpose(img)
         recadre = img.crop(boite)
         tmp = p_original.with_suffix(".tmp.jpg")
-        recadre.convert("RGB").save(tmp, "JPEG", quality=95, dpi=(dpi, dpi), subsampling=0)
+        recadre.convert("RGB").save(tmp, "JPEG", quality=95, dpi=(dpi, dpi), subsampling=0, **meta)
         tmp.replace(p_original)
         for taille in (2000, 800, VIGNETTE_PX):
             v = recadre.copy()
             v.thumbnail((taille, taille))
             dest = p_web_dir / f"{base}-{taille}.webp"
             t = dest.with_suffix(".tmp.webp")
-            v.convert("RGB").save(t, "WEBP", quality=82)
+            v.convert("RGB").save(t, "WEBP", quality=82, **meta)
             t.replace(dest)
 
 

@@ -1,0 +1,119 @@
+"""Métadonnées inscrites dans les fichiers : EXIF (lu partout) + XMP/IPTC (champs « œuvre d'art »).
+
+Le catalogue reste la référence ; ces métadonnées permettent de reconnaître un fichier
+qui circule hors du catalogue (galerie, disque, site).
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from xml.sax.saxutils import escape
+
+from PIL import Image
+
+from . import config
+
+MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
+        "septembre", "octobre", "novembre", "décembre"]
+
+
+def date_texte(o: dict) -> str:
+    if not o.get("annee"):
+        return ""
+    t = (f"{MOIS[o['mois'] - 1]} " if o.get("mois") else "") + str(o["annee"])
+    return ("vers " + t) if o.get("vers") else t
+
+
+def date_iso(o: dict) -> str:
+    if not o.get("annee"):
+        return ""
+    return f"{o['annee']}-{o['mois']:02d}" if o.get("mois") and not o.get("vers") else str(o["annee"])
+
+
+def description(o: dict) -> dict:
+    """Tout ce qu'on inscrit, à partir de la fiche (o) enrichie de 'serie' et 'techniques_noms'."""
+    titre = o.get("titre") or "Sans titre"
+    morceaux = [titre]
+    if o.get("serie"):
+        morceaux.append(f"série « {o['serie']} »")
+    if o.get("techniques_noms"):
+        morceaux.append(", ".join(t.lower() for t in o["techniques_noms"]))
+    if date_texte(o):
+        morceaux.append(date_texte(o))
+    if o.get("largeur_cm") and o.get("hauteur_cm"):
+        morceaux.append(f"{o['largeur_cm']:.1f} × {o['hauteur_cm']:.1f} cm".replace(".", ","))
+    return {
+        "code": o["code"], "titre": titre, "serie": o.get("serie") or "",
+        "techniques": o.get("techniques_noms") or [], "date": date_texte(o), "date_iso": date_iso(o),
+        "dimensions": morceaux[-1] if o.get("largeur_cm") else "",
+        "legende": f"{config.ARTISTE} — " + " · ".join(morceaux) + f" — réf. {o['code']}",
+        "artiste": config.ARTISTE,
+        "droits": f"© {config.ARTISTE}, tous droits réservés",
+    }
+
+
+def _u(t: str) -> bytes:
+    # EXIF ne prévoit que l'ASCII : on écrit de l'UTF-8 comme exiftool, lu correctement par macOS.
+    return t.encode("utf-8")
+
+
+def exif(d: dict, dpi: int | None, partie: str = "") -> Image.Exif:
+    e = Image.Exif()
+    e[0x010E] = _u(d["legende"] + (f" ({partie})" if partie else ""))   # ImageDescription
+    e[0x013B] = _u(d["artiste"])                                        # Artist
+    e[0x8298] = _u(d["droits"])                                         # Copyright
+    e[0x0131] = "Station de scan atelier"                             # Software
+    maintenant = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
+    e[0x0132] = maintenant                                            # DateTime
+    ifd = e.get_ifd(0x8769)
+    ifd[0x9003] = maintenant                                          # DateTimeOriginal = date du scan
+    if dpi:
+        e[0x011A] = e[0x011B] = dpi
+        e[0x0128] = 2                                                 # pouces
+    return e
+
+
+def xmp(d: dict, dpi: int | None, partie: str = "") -> bytes:
+    x = lambda s: escape(str(s))
+    alt = lambda s: f'<rdf:Alt><rdf:li xml:lang="x-default">{x(s)}</rdf:li></rdf:Alt>'
+    mots = [d["code"], d["serie"], *d["techniques"]]
+    sujets = "".join(f"<rdf:li>{x(m)}</rdf:li>" for m in mots if m)
+    paquet = f'''<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+    xmlns:xmpRights="http://ns.adobe.com/xap/1.0/rights/"
+    xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    photoshop:Headline="{x(d['titre'])}"
+    photoshop:Credit="{x(d['artiste'])}"
+    photoshop:Source="Station de scan atelier"
+    {f'photoshop:DateCreated="{x(d["date_iso"])}"' if d["date_iso"] else ""}
+    xmpRights:Marked="True"
+    xmp:CreatorTool="Station de scan atelier">
+   <dc:title>{alt(d['titre'] + (f' ({partie})' if partie else ''))}</dc:title>
+   <dc:creator><rdf:Seq><rdf:li>{x(d['artiste'])}</rdf:li></rdf:Seq></dc:creator>
+   <dc:rights>{alt(d['droits'])}</dc:rights>
+   <dc:description>{alt(d['legende'])}</dc:description>
+   <dc:identifier>{x(d['code'])}</dc:identifier>
+   <dc:subject><rdf:Bag>{sujets}</rdf:Bag></dc:subject>
+   <Iptc4xmpExt:ArtworkOrObject>
+    <rdf:Bag>
+     <rdf:li rdf:parseType="Resource">
+      <Iptc4xmpExt:AOTitle>{alt(d['titre'])}</Iptc4xmpExt:AOTitle>
+      <Iptc4xmpExt:AOCreator><rdf:Seq><rdf:li>{x(d['artiste'])}</rdf:li></rdf:Seq></Iptc4xmpExt:AOCreator>
+      {f"<Iptc4xmpExt:AODateCreated>{x(d['date_iso'])}</Iptc4xmpExt:AODateCreated>" if d['date_iso'] else ""}
+      {f"<Iptc4xmpExt:AOCircaDateCreated>{x(d['date'])}</Iptc4xmpExt:AOCircaDateCreated>" if d['date'].startswith('vers') else ""}
+      <Iptc4xmpExt:AOSourceInvNo>{x(d['code'])}</Iptc4xmpExt:AOSourceInvNo>
+      <Iptc4xmpExt:AOSource>Atelier {x(d['artiste'])}</Iptc4xmpExt:AOSource>
+      <Iptc4xmpExt:AOCopyrightNotice>{x(d['droits'])}</Iptc4xmpExt:AOCopyrightNotice>
+      {f"<Iptc4xmpExt:AOPhysicalDescription>{alt(', '.join(d['techniques']) + (' — ' + d['dimensions'] if d['dimensions'] else ''))}</Iptc4xmpExt:AOPhysicalDescription>" if d['techniques'] or d['dimensions'] else ""}
+     </rdf:li>
+    </rdf:Bag>
+   </Iptc4xmpExt:ArtworkOrObject>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>'''
+    return paquet.encode("utf-8")

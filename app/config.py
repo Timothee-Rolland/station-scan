@@ -26,6 +26,8 @@ SCANNER_DEVICE = _env("STATION_SCANNER_DEVICE", "")  # ex. "airscan:e0:EPSON WF-
 SCAN_DPI = int(_env("STATION_DPI", "600"))
 SIMULATION_DELAY = float(_env("STATION_SIM_DELAY", "2"))
 
+ARTISTE = _env("STATION_ARTISTE", "Cécile Rolland-Haas")
+
 # Format du code d'œuvre : lettre de technique + année + numéro, ex. « A24-017 ».
 CODE_PATTERN = _env("STATION_CODE", "{lettre}{annee}-{numero:03d}")
 

@@ -77,3 +77,23 @@ def test_zoom_pleine_definition(client):
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
     client.post(f"/api/oeuvres/{o['id']}/valider")
     assert client.get(f"/api/parties/{pid}/zone?x0=0&y0=0&x1=1&y1=1").status_code == 200
+
+
+def test_metadonnees_dans_les_fichiers(client, tmp_path):
+    from PIL import Image
+    ref = client.get("/api/referentiel").json()
+    encre = next(t for t in ref["techniques"] if t["nom"] == "Encre")
+    s = client.post("/api/series", json={"nom": "Vives"}).json()
+    o = client.post("/api/oeuvres", json={"format": "a3", "serie_id": s["id"], "annee": 1998, "vers": True,
+                                          "techniques": [encre["id"]], "titre": "Marée & vent"}).json()
+    client.post(f"/api/oeuvres/{o['id']}/scanner"); attendre(client, o["id"])
+    code = client.post(f"/api/oeuvres/{o['id']}/valider").json()["code"]
+    for f in (tmp_path / "archives" / code / f"{code}.jpg", tmp_path / "web" / f"{code}-800.webp"):
+        with Image.open(f) as im:
+            exif = im.getexif()
+            utf8 = lambda v: v.encode("latin-1").decode("utf-8")  # EXIF écrit en UTF-8
+            assert utf8(exif[0x013B]) == "Cécile Rolland-Haas"
+            assert "Marée & vent" in utf8(exif[0x010E]) and code in exif[0x010E]
+            brut = im.info.get("xmp", b"")
+            brut = brut.decode() if isinstance(brut, bytes) else brut
+            assert "AOSourceInvNo" in brut and "Marée &amp; vent" in brut and "vers 1998" in brut

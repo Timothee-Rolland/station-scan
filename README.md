@@ -36,6 +36,18 @@ l'original recadré part dans `archives/<code>/` (JPEG qualité 95, dpi inscrit)
 et trois tailles WebP partent dans `web/` pour le site. Rien n'est effacé : les scans refaits ou
 annulés vont dans `corbeille/`.
 
+### Métadonnées dans les fichiers
+
+Chaque original et chaque version web porte la fiche de l'œuvre, pour rester identifiable
+hors du catalogue :
+- EXIF : légende complète (artiste, titre, série, techniques, date, dimensions, code), artiste,
+  copyright, date du scan, résolution ;
+- XMP / IPTC : titre, créatrice, droits, mots-clés (code, série, techniques) et le bloc IPTC
+  « Artwork or Object » (titre, créatrice, date ou date approximative, n° d'inventaire = code,
+  description physique, mention de droits).
+
+Le nom de l'artiste se règle par `STATION_ARTISTE`.
+
 ### Trois façons de recevoir le scan (`STATION_SCANNER`)
 
 - `simulation` : pour développer et faire essayer l'interface.

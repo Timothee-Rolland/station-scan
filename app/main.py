@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import config, db, imaging, scanner
+from . import config, db, imaging, metadonnees, scanner
 
 log = logging.getLogger("station")
 STATIC = Path(__file__).parent / "static"
@@ -309,15 +309,23 @@ def valider(oid: int):
         arch = config.ARCHIVE_DIR / code
         arch.mkdir(parents=True, exist_ok=True)
         larg = haut = 0.0
+        for p in parties:  # parties posées côte à côte
+            larg += round(p["largeur_px"] / p["dpi"] * 2.54, 1)
+            haut = max(haut, round(p["hauteur_px"] / p["dpi"] * 2.54, 1))
+        noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}
+        fiche = dict(o, code=code, largeur_cm=larg, hauteur_cm=haut,
+                     techniques_noms=[noms[t] for t in o["techniques"] if t in noms])
+        d = metadonnees.description(fiche)
         for p in parties:
             ctrl = json.loads(p["controles"])
-            base = code if len(parties) == 1 else f"{code}-p{p['numero']}"
+            seule = len(parties) == 1
+            base = code if seule else f"{code}-p{p['numero']}"
+            partie = "" if seule else f"partie {p['numero']} sur {len(parties)}"
             imaging.archiver(Path(p["fichier"]), tuple(ctrl["_boite"]), p["dpi"],
-                             arch / f"{base}.jpg", config.WEB_DIR, base)
-            cm_l = round(p["largeur_px"] / p["dpi"] * 2.54, 1)
-            cm_h = round(p["hauteur_px"] / p["dpi"] * 2.54, 1)
-            larg, haut = larg + cm_l, max(haut, cm_h)  # parties posées côte à côte
-        (arch / "fiche.json").write_text(json.dumps(dict(o, code=code), ensure_ascii=False, indent=1, default=str))
+                             arch / f"{base}.jpg", config.WEB_DIR, base,
+                             exif=metadonnees.exif(d, p["dpi"], partie),
+                             xmp=metadonnees.xmp(d, p["dpi"], partie))
+        (arch / "fiche.json").write_text(json.dumps(dict(fiche, metadonnees=d), ensure_ascii=False, indent=1, default=str))
         c.execute("""UPDATE oeuvres SET code=?, etat='validee', largeur_cm=?, hauteur_cm=?,
                      validee_le=datetime('now','localtime') WHERE id=?""", (code, larg, haut, oid))
         res = _oeuvre(c, oid)
