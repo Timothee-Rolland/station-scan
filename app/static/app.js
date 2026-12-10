@@ -1,0 +1,290 @@
+/* Station de scan — interface. JavaScript simple, sans dépendance ni compilation,
+   pour tourner sur iPhone, iPad (même ancien) et Mac. */
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var MOIS = ["janvier","février","mars","avril","mai","juin","juillet","août","septembre","octobre","novembre","décembre"];
+
+  var ref = { techniques: [], series: [], formats: [], pilotage: true };
+  var fiche = nouvelleFiche();
+  var oeuvre = null;      // œuvre en cours côté serveur
+  var minuteur = null;
+  var historique = [];
+
+  function nouvelleFiche(base) {
+    base = base || {};
+    return { titre: "", serie_id: base.serie_id || null, format: base.format || null,
+             annee: base.annee || null, mois: base.mois || null, vers: !!base.vers,
+             techniques: (base.techniques || []).slice() };
+  }
+
+  // ---------- réseau ----------
+  function api(methode, url, corps) {
+    var opts = { method: methode, headers: {} };
+    if (corps !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(corps); }
+    return fetch(url, opts).then(function (r) {
+      $("hors-ligne").hidden = true;
+      if (!r.ok) return r.json().catch(function () { return {}; }).then(function (e) {
+        throw new Error(e.detail || "Erreur " + r.status);
+      });
+      return r.json();
+    }, function (err) {
+      $("hors-ligne").hidden = false;   // Pi qui redémarre, Wi-Fi coupé…
+      throw err;
+    });
+  }
+
+  // ---------- navigation ----------
+  var TITRES = { accueil: "Atelier", fiche: "Nouvelle œuvre", scan: "Scanner", verif: "Vérifier le scan", fin: "C'est enregistré" };
+  function afficher(nom, sansHistorique) {
+    ["accueil","fiche","scan","verif","fin"].forEach(function (n) { $("ecran-" + n).hidden = n !== nom; });
+    $("titre-ecran").textContent = TITRES[nom];
+    if (!sansHistorique) historique.push(nom);
+    $("btn-retour").style.visibility = (nom === "fiche" || nom === "scan") ? "visible" : "hidden";
+    window.scrollTo(0, 0);
+    if (nom === "accueil") { historique = ["accueil"]; chargerAccueil(); }
+  }
+  $("btn-retour").onclick = function () {
+    var actuel = historique[historique.length - 1];
+    if (actuel === "scan") { afficher("fiche"); return; }
+    afficher("accueil");
+  };
+
+  // ---------- accueil ----------
+  function chargerAccueil() {
+    api("GET", "/api/en-cours").then(function (o) {
+      $("reprise").hidden = !o;
+      if (o) { oeuvre = o; $("reprise-resume").textContent = resumeTexte(o); }
+    }).catch(function () {});
+    api("GET", "/api/catalogue").then(function (liste) {
+      var c = $("catalogue"); c.innerHTML = "";
+      $("catalogue-vide").hidden = liste.length > 0;
+      liste.forEach(function (o) {
+        var d = document.createElement("div"); d.className = "item";
+        d.innerHTML = '<img loading="lazy" alt="">' + "<p><b></b><br><span class='discret'></span></p>";
+        d.querySelector("img").src = o.vignette;
+        d.querySelector("b").textContent = o.code;
+        d.querySelector("span").textContent = o.titre || o.serie || "Sans titre";
+        c.appendChild(d);
+      });
+    }).catch(function () {});
+  }
+  $("btn-nouvelle").onclick = function () { oeuvre = null; $("mode-serie").hidden = true; fiche = nouvelleFiche(); dessinerFiche(); afficher("fiche"); };
+  $("btn-reprendre").onclick = function () { fiche = nouvelleFiche(oeuvre); fiche.titre = oeuvre.titre || ""; ouvrirOeuvre(oeuvre); };
+
+  // ---------- fiche ----------
+  function puce(texte, actif, clic, aide) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "puce"; b.setAttribute("aria-pressed", actif ? "true" : "false");
+    b.textContent = texte;
+    if (aide) { var s = document.createElement("small"); s.textContent = aide; b.appendChild(s); }
+    b.onclick = clic; return b;
+  }
+  function dessinerFiche() {
+    var s = $("choix-series"); s.innerHTML = "";
+    s.appendChild(puce("Aucune", !fiche.serie_id, function () { fiche.serie_id = null; dessinerFiche(); }));
+    ref.series.forEach(function (x) {
+      s.appendChild(puce(x.nom, fiche.serie_id === x.id, function () { choisirSerie(x); }));
+    });
+    var t = $("choix-techniques"); t.innerHTML = "";
+    ref.techniques.forEach(function (x) {
+      var on = fiche.techniques.indexOf(x.id) >= 0;
+      t.appendChild(puce(x.nom, on, function () {
+        if (on) fiche.techniques.splice(fiche.techniques.indexOf(x.id), 1); else fiche.techniques.push(x.id);
+        dessinerFiche();
+      }));
+    });
+    var f = $("choix-formats"); f.innerHTML = "";
+    ref.formats.forEach(function (x) {
+      f.appendChild(puce(x.nom, fiche.format === x.id, function () { fiche.format = x.id; dessinerFiche(); }, x.aide));
+    });
+    $("champ-titre").value = fiche.titre || "";
+    $("champ-annee").value = fiche.annee || "";
+    $("champ-mois").value = fiche.mois || "";
+    $("btn-vers").setAttribute("aria-pressed", fiche.vers ? "true" : "false");
+    $("btn-pret").disabled = !fiche.format;
+    $("btn-pret").textContent = fiche.format ? "Prête à scanner" : "Choisissez un format";
+  }
+  function choisirSerie(s) {
+    fiche.serie_id = s.id;
+    if (!fiche.techniques.length && s.techniques.length) fiche.techniques = s.techniques.slice();
+    if (!fiche.format && s.format) fiche.format = s.format;
+    if (!fiche.annee && s.annee) fiche.annee = s.annee;
+    dessinerFiche();
+  }
+  $("champ-titre").oninput = function () { fiche.titre = this.value; };
+  $("champ-annee").oninput = function () { var v = parseInt(this.value, 10); fiche.annee = v >= 1940 && v <= 2100 ? v : null; };
+  $("champ-mois").onchange = function () { fiche.mois = this.value ? parseInt(this.value, 10) : null; };
+  $("btn-vers").onclick = function () { fiche.vers = !fiche.vers; dessinerFiche(); };
+  (function () { var m = $("champ-mois"); MOIS.forEach(function (n, i) { var o = document.createElement("option"); o.value = i + 1; o.textContent = n; m.appendChild(o); }); })();
+
+  $("btn-nouvelle-serie").onclick = function () {
+    var sel = $("serie-depuis"); sel.innerHTML = "";
+    ref.series.forEach(function (x) { var o = document.createElement("option"); o.value = x.id; o.textContent = x.nom; sel.appendChild(o); });
+    $("serie-nom").value = "";
+    var radios = document.getElementsByName("serie-depart");
+    radios[0].checked = true; sel.disabled = true;
+    radios[1].disabled = ref.series.length === 0;
+    for (var i = 0; i < radios.length; i++) radios[i].onchange = function () { sel.disabled = this.value !== "copie"; };
+    ouvrirDialogue("dlg-serie", function (ok) {
+      if (!ok) return;
+      var depuis = !sel.disabled && sel.value ? parseInt(sel.value, 10) : null;
+      api("POST", "/api/series", { nom: $("serie-nom").value, depuis_id: depuis }).then(function (s) {
+        ref.series.push(s); choisirSerie(s);
+      }).catch(alerte);
+    });
+    setTimeout(function () { $("serie-nom").focus(); }, 50);
+  };
+  $("btn-ajout-technique").onclick = function () {
+    $("technique-nom").value = "";
+    ouvrirDialogue("dlg-technique", function (ok) {
+      if (!ok) return;
+      api("POST", "/api/techniques", { nom: $("technique-nom").value }).then(function (t) {
+        if (!ref.techniques.some(function (x) { return x.id === t.id; })) ref.techniques.push(t);
+        if (fiche.techniques.indexOf(t.id) < 0) fiche.techniques.push(t.id);
+        dessinerFiche();
+      }).catch(alerte);
+    });
+    setTimeout(function () { $("technique-nom").focus(); }, 50);
+  };
+
+  $("btn-pret").onclick = function () {
+    var corps = { titre: fiche.titre, serie_id: fiche.serie_id, format: fiche.format, annee: fiche.annee,
+                  mois: fiche.mois, vers: fiche.vers, techniques: fiche.techniques };
+    var p = oeuvre && (oeuvre.etat === "attente" || oeuvre.etat === "verification")
+      ? api("PUT", "/api/oeuvres/" + oeuvre.id, corps) : api("POST", "/api/oeuvres", corps);
+    p.then(ouvrirOeuvre).catch(alerte);
+  };
+
+  // ---------- scan & vérification ----------
+  function resumeTexte(o) {
+    var noms = o.techniques.map(function (id) { var t = ref.techniques.filter(function (x) { return x.id === id; })[0]; return t ? t.nom.toLowerCase() : ""; });
+    var date = o.annee ? ((o.vers ? "vers " : "") + (o.mois ? MOIS[o.mois - 1] + " " : "") + o.annee) : "";
+    return [o.titre || "Sans titre", o.serie ? "série « " + o.serie + " »" : "", noms.join(", "), date].filter(Boolean).join(" · ");
+  }
+  function ouvrirOeuvre(o) {
+    oeuvre = o;
+    var enCours = o.parties.some(function (p) { return p.etat === "scan"; });
+    var prets = o.parties.filter(function (p) { return p.etat === "pret"; });
+    var erreur = o.parties.filter(function (p) { return p.etat === "erreur"; })[0];
+    if (!o.plusieurs_parties && prets.length && !enCours && !erreur) return dessinerVerif(o, prets[0]);
+    dessinerScan(o, enCours, erreur);
+  }
+  function dessinerScan(o, enCours, erreur) {
+    afficher("scan", historique[historique.length - 1] === "scan");
+    $("scan-resume").innerHTML = "<p class='fort'></p><button class='btn lien'>Modifier la fiche</button>";
+    $("scan-resume").querySelector("p").textContent = resumeTexte(o);
+    $("scan-resume").querySelector("button").onclick = function () { fiche = nouvelleFiche(o); fiche.titre = o.titre || ""; dessinerFiche(); afficher("fiche"); };
+    $("scan-consignes").hidden = enCours;
+    $("scan-en-cours").hidden = !enCours;
+    $("scan-erreur").hidden = !erreur;
+    if (erreur) $("scan-erreur").textContent = "Le scan n'a pas marché (" + (erreur.erreur || "erreur") + "). Vérifiez que l'imprimante est allumée, puis réessayez.";
+    $("consigne-3").innerHTML = ref.pilotage ? "Touchez « Scanner »." : "Appuyez sur <b>« Œuvre »</b> sur l'écran de l'imprimante.";
+
+    var prets = o.parties.filter(function (p) { return p.etat === "pret"; });
+    var zone = $("parties"); zone.innerHTML = ""; zone.hidden = !o.plusieurs_parties;
+    if (o.plusieurs_parties) {
+      prets.forEach(function (p) {
+        var b = document.createElement("button"); b.className = "partie"; b.type = "button";
+        b.innerHTML = "<img alt=''><span></span>";
+        b.querySelector("img").src = p.apercu; b.querySelector("span").textContent = "Partie " + p.numero;
+        b.onclick = function () { confirmer("Refaire la partie " + p.numero + " ?", function () { lancerScan(p.numero); }); };
+        zone.appendChild(b);
+      });
+      var v = document.createElement("div"); v.className = "partie";
+      v.innerHTML = "<div class='vide'>" + (prets.length + 1) + "</div><span>à scanner</span>"; zone.appendChild(v);
+    }
+
+    var act = $("actions-scan"); act.innerHTML = "";
+    if (enCours) { surveiller(); return; }
+    var n = o.plusieurs_parties ? prets.length + 1 : 1;
+    var libelle = o.plusieurs_parties ? "Scanner la partie " + n : "Scanner";
+    if (erreur) libelle = "Réessayer le scan";
+    var b = document.createElement("button"); b.className = "btn principal geant"; b.textContent = ref.pilotage ? libelle : "J'ai posé l'œuvre";
+    b.onclick = function () { lancerScan(erreur ? erreur.numero : null); };
+    act.appendChild(b);
+    if (o.plusieurs_parties && prets.length) {
+      var fin = document.createElement("button"); fin.className = "btn"; fin.textContent = "C'était la dernière · vérifier";
+      fin.onclick = function () { dessinerVerif(o, prets[0]); };
+      act.appendChild(fin);
+    }
+  }
+  function lancerScan(refaire) {
+    var url = "/api/oeuvres/" + oeuvre.id + "/scanner" + (refaire ? "?refaire=" + refaire : "");
+    api("POST", url).then(ouvrirOeuvre).catch(alerte);
+  }
+  function surveiller() {
+    clearTimeout(minuteur);
+    minuteur = setTimeout(function () {
+      api("GET", "/api/oeuvres/" + oeuvre.id).then(ouvrirOeuvre).catch(surveiller);
+    }, 1500);
+  }
+  function dessinerVerif(o, p) {
+    afficher("verif");
+    $("verif-apercu").src = p.apercu;
+    $("verif-detail").src = p.detail;
+    $("verif-resume").innerHTML = "<p class='fort'></p>";
+    $("verif-resume").querySelector("p").textContent = resumeTexte(o);
+    var ul = $("verif-controles"); ul.innerHTML = "";
+    var parties = o.parties.filter(function (x) { return x.etat === "pret"; });
+    var larg = 0, haut = 0;
+    parties.forEach(function (x) {
+      ["bords", "nettete", "lumiere"].forEach(function (k) {
+        var c = x.controles[k]; if (!c) return;
+        if (parties.length > 1 && c.ok) return;
+        var li = document.createElement("li"); li.className = c.ok ? "ok" : "alerte";
+        li.textContent = (parties.length > 1 ? "Partie " + x.numero + " : " : "") + c.texte; ul.appendChild(li);
+      });
+      larg += x.largeur_px / x.dpi * 2.54; haut = Math.max(haut, x.hauteur_px / x.dpi * 2.54);
+    });
+    if (parties.length > 1 && !ul.children.length) { var li = document.createElement("li"); li.className = "ok"; li.textContent = "Toutes les parties sont correctes"; ul.appendChild(li); }
+    $("verif-dimensions").textContent = "Dimensions mesurées : " + larg.toFixed(1).replace(".", ",") + " × " + haut.toFixed(1).replace(".", ",") + " cm";
+    $("btn-refaire").textContent = o.plusieurs_parties ? "Revenir aux parties" : "Refaire le scan";
+  }
+  $("btn-refaire").onclick = function () {
+    if (oeuvre.plusieurs_parties) return dessinerScan(oeuvre, false, null);
+    lancerScan(1);
+  };
+  $("btn-annuler").onclick = function () {
+    confirmer("Annuler cette œuvre ? Le scan ne sera pas enregistré.", function () {
+      api("POST", "/api/oeuvres/" + oeuvre.id + "/annuler").then(function () { afficher("accueil"); }).catch(alerte);
+    });
+  };
+  $("btn-valider").onclick = function () {
+    var b = this; b.disabled = true; b.textContent = "Enregistrement…";
+    api("POST", "/api/oeuvres/" + oeuvre.id + "/valider").then(function (o) {
+      oeuvre = o;
+      $("fin-code").textContent = o.code;
+      var base = o.plusieurs_parties ? o.code + "-p1" : o.code;
+      $("fin-vignette").src = "/media/web/" + base + "-480.webp";
+      afficher("fin");
+    }).catch(alerte).then(function () { b.disabled = false; b.textContent = "Valider · œuvre suivante"; });
+  };
+  $("btn-suivante").onclick = function () {
+    var garde = oeuvre.serie_id ? oeuvre : {};   // mode série : on garde les choix
+    fiche = nouvelleFiche(garde);
+    oeuvre = null;
+    $("mode-serie").hidden = !garde.serie_id;
+    dessinerFiche(); afficher("fiche");
+  };
+  $("btn-terminer").onclick = function () { afficher("accueil"); };
+
+  // ---------- dialogues ----------
+  function ouvrirDialogue(id, rappel) {
+    var d = $(id);
+    d.onclose = function () { rappel(d.returnValue === "ok" || d.returnValue === "oui"); };
+    d.returnValue = ""; d.showModal();
+  }
+  function confirmer(texte, siOui) {
+    $("confirmer-texte").textContent = texte;
+    ouvrirDialogue("dlg-confirmer", function (ok) { if (ok) siOui(); });
+  }
+  function alerte(e) { if (e && e.message && $("hors-ligne").hidden) window.alert(e.message); }
+
+  // ---------- démarrage ----------
+  function demarrer() {
+    api("GET", "/api/referentiel").then(function (r) { ref = r; afficher("accueil"); })
+      .catch(function () { setTimeout(demarrer, 3000); });
+  }
+  demarrer();
+})();

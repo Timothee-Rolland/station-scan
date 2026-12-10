@@ -1,0 +1,10 @@
+{
+  "name": "Scan atelier",
+  "short_name": "Scan",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f5f0",
+  "theme_color": "#f7f5f0",
+  "icons": [{"src": "/static/icone-180.png", "sizes": "180x180", "type": "image/png"},
+            {"src": "/static/icone-512.png", "sizes": "512x512", "type": "image/png"}]
+}

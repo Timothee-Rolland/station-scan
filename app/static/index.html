@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Scan atelier">
+<meta name="theme-color" content="#f7f5f0">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icone-180.png">
+<link rel="stylesheet" href="/static/app.css">
+<title>Scan atelier</title>
+</head>
+<body>
+<div id="hors-ligne" class="bandeau" hidden>Le poste redémarre, un instant…</div>
+
+<header class="entete">
+  <button class="retour" id="btn-retour" style="visibility:hidden" aria-label="Retour">‹ Retour</button>
+  <h1 id="titre-ecran">Atelier</h1>
+  <span></span>
+</header>
+
+<main>
+  <!-- ACCUEIL -->
+  <section id="ecran-accueil" class="ecran">
+    <div id="reprise" class="carte reprise" hidden>
+      <p>Une œuvre n'est pas terminée :</p>
+      <p class="fort" id="reprise-resume"></p>
+      <button class="btn principal" id="btn-reprendre">Reprendre l'œuvre en cours</button>
+    </div>
+    <button class="btn principal geant" id="btn-nouvelle">＋ Nouvelle œuvre</button>
+    <h2>Dernières œuvres enregistrées</h2>
+    <div id="catalogue" class="grille"></div>
+    <p id="catalogue-vide" class="discret" hidden>Aucune œuvre pour l'instant.</p>
+  </section>
+
+  <!-- FICHE -->
+  <section id="ecran-fiche" class="ecran" hidden>
+    <p id="mode-serie" class="pastille" hidden>Mode série : vos choix sont gardés</p>
+
+    <div class="bloc">
+      <h2>Série</h2>
+      <div id="choix-series" class="puces"></div>
+      <button class="btn lien" id="btn-nouvelle-serie">＋ Nouvelle série</button>
+    </div>
+
+    <div class="bloc">
+      <h2>Titre <span class="discret">(facultatif)</span></h2>
+      <input id="champ-titre" type="text" autocomplete="off" autocapitalize="sentences" placeholder="Sans titre">
+    </div>
+
+    <div class="bloc">
+      <h2>Techniques</h2>
+      <div id="choix-techniques" class="puces"></div>
+      <button class="btn lien" id="btn-ajout-technique">＋ Ajouter une technique</button>
+    </div>
+
+    <div class="bloc">
+      <h2>Format</h2>
+      <div id="choix-formats" class="formats"></div>
+    </div>
+
+    <div class="bloc">
+      <h2>Date de réalisation</h2>
+      <div class="date">
+        <label>Année<input id="champ-annee" type="number" inputmode="numeric" pattern="[0-9]*" min="1940" max="2100" placeholder="2024"></label>
+        <label>Mois <span class="discret">(facultatif)</span>
+          <select id="champ-mois"><option value="">—</option></select>
+        </label>
+        <button class="puce" id="btn-vers" aria-pressed="false">Vers…</button>
+      </div>
+    </div>
+
+    <div class="barre-action">
+      <button class="btn principal geant" id="btn-pret">Prête à scanner</button>
+    </div>
+  </section>
+
+  <!-- SCAN -->
+  <section id="ecran-scan" class="ecran" hidden>
+    <div class="carte resume" id="scan-resume"></div>
+    <div id="parties" class="parties" hidden></div>
+    <div id="scan-consignes" class="carte">
+      <div class="vitre" aria-hidden="true"><div class="coin"></div><div class="feuille"></div></div>
+      <ol class="consignes">
+        <li>Posez l'œuvre <b>face contre la vitre</b>, dans le coin marqué.</li>
+        <li>Fermez doucement le capot.</li>
+        <li id="consigne-3">Touchez « Scanner ».</li>
+      </ol>
+    </div>
+    <div id="scan-en-cours" class="carte attente" hidden>
+      <div class="roue"></div><p>Scan en cours…<br><span class="discret">Ne bougez pas l'œuvre.</span></p>
+    </div>
+    <div id="scan-erreur" class="carte erreur" hidden></div>
+    <div class="barre-action" id="actions-scan"></div>
+  </section>
+
+  <!-- VERIFICATION -->
+  <section id="ecran-verif" class="ecran" hidden>
+    <div class="verif">
+      <figure class="image-entiere"><img id="verif-apercu" alt="Scan de l'œuvre"></figure>
+      <div class="verif-infos">
+        <div class="carte resume" id="verif-resume"></div>
+        <h2>Détail en taille réelle</h2>
+        <figure class="detail"><img id="verif-detail" alt="Détail du scan"></figure>
+        <ul id="verif-controles" class="controles"></ul>
+        <p class="dimensions" id="verif-dimensions"></p>
+      </div>
+    </div>
+    <div class="barre-action pile">
+      <button class="btn principal geant" id="btn-valider">Valider · œuvre suivante</button>
+      <div class="ligne">
+        <button class="btn" id="btn-refaire">Refaire le scan</button>
+        <button class="btn danger" id="btn-annuler">Annuler</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ENREGISTRÉE -->
+  <section id="ecran-fin" class="ecran" hidden>
+    <div class="carte fin">
+      <p class="grosse-coche">✓</p>
+      <p>Œuvre enregistrée</p>
+      <p class="code" id="fin-code"></p>
+      <img id="fin-vignette" alt="">
+    </div>
+    <div class="barre-action pile">
+      <button class="btn principal geant" id="btn-suivante">Œuvre suivante</button>
+      <button class="btn" id="btn-terminer">J'ai fini pour aujourd'hui</button>
+    </div>
+  </section>
+</main>
+
+<!-- Fenêtres de saisie -->
+<dialog id="dlg-serie">
+  <form method="dialog">
+    <h2>Nouvelle série</h2>
+    <label>Nom de la série<input id="serie-nom" type="text" autocomplete="off" autocapitalize="sentences" required></label>
+    <p>Pour commencer :</p>
+    <label class="radio"><input type="radio" name="serie-depart" value="" checked> Partir de zéro</label>
+    <label class="radio"><input type="radio" name="serie-depart" value="copie"> Reprendre une série existante</label>
+    <select id="serie-depuis" disabled></select>
+    <div class="ligne">
+      <button class="btn" value="annuler" formnovalidate>Annuler</button>
+      <button class="btn principal" value="ok">Créer</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-technique">
+  <form method="dialog">
+    <h2>Ajouter une technique</h2>
+    <label>Nom<input id="technique-nom" type="text" autocomplete="off" autocapitalize="sentences" required></label>
+    <div class="ligne">
+      <button class="btn" value="annuler" formnovalidate>Annuler</button>
+      <button class="btn principal" value="ok">Ajouter</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-confirmer">
+  <form method="dialog">
+    <p id="confirmer-texte"></p>
+    <div class="ligne">
+      <button class="btn" value="non">Non</button>
+      <button class="btn danger" value="oui">Oui</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

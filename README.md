@@ -1,0 +1,50 @@
+# Station de scan des œuvres
+
+Petit serveur qui tourne sur le Raspberry Pi de l'atelier. Cécile remplit la fiche de l'œuvre
+sur son iPhone (ou l'iPad, ou un Mac), scanne sur l'Epson WF-7840, vérifie l'image et valide.
+Le Pi range l'original, fabrique les versions web et tient le catalogue.
+
+## Essayer sans matériel (Mac)
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+STATION_DATA=/tmp/atelier .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+Ouvrir http://localhost:8000, ou depuis l'iPhone sur le même Wi-Fi : http://<nom-du-mac>.local:8000.
+Le mode `simulation` (par défaut) fabrique de fausses œuvres à la place de l'imprimante.
+
+Tests : `.venv/bin/pip install pytest httpx && .venv/bin/python -m pytest -q`
+
+## Comment ça marche
+
+| Écran | Ce que fait Cécile |
+|---|---|
+| Accueil | « Nouvelle œuvre », ou « Reprendre l'œuvre en cours » après une coupure |
+| Fiche | Série (ou nouvelle série, de zéro ou copiée d'une existante), titre facultatif, techniques (+ ajout), format, date (année, mois, « vers ») |
+| Scanner | Pose l'œuvre, touche « Scanner » (ou le bouton « Œuvre » de l'imprimante en mode dossier) |
+| Vérifier | Image entière, détail à 100 %, contrôles (coupée, floue, sombre), dimensions en cm |
+| Plusieurs scans | Leporellos et grands formats : parties en vignettes, refaire une partie, « c'était la dernière » |
+
+À la validation, l'œuvre reçoit son code (provisoire : lettre de technique + année + numéro, ex. `A24-017`),
+l'original recadré part dans `archives/<code>/` (JPEG qualité 95, dpi inscrit) avec `fiche.json`,
+et trois tailles WebP partent dans `web/` pour le site. Rien n'est effacé : les scans refaits ou
+annulés vont dans `corbeille/`.
+
+### Trois façons de recevoir le scan (`STATION_SCANNER`)
+
+- `simulation` : pour développer et faire essayer l'interface.
+- `escl` : le Pi pilote l'imprimante par le réseau via `sane-airscan` (bouton « Scanner » de l'appli). Option préférée, à valider sur le vrai WF-7840.
+- `dossier` : l'imprimante dépose dans le partage Samba `arrivee`, le Pi rattache le fichier à la fiche en attente. Solution de repli sûre.
+
+### Robustesse
+
+- SQLite en mode WAL + écritures atomiques (fichier temporaire puis renommage).
+- Au redémarrage, un scan interrompu est signalé et l'appli propose de le refaire.
+- L'interface affiche « Le poste redémarre, un instant… » tant que le Pi ne répond pas.
+
+## Installation sur le Pi
+
+Voir `deploy/` : `install.sh` (paquets, service, Samba, mises à jour auto, sauvegarde nocturne),
+`sauvegarde.sh` (restic vers disque USB + Cloudflare R2), `mettre-a-jour.sh` (mise à jour à
+distance avec retour arrière automatique). Rien de tout ça n'a encore tourné sur un vrai Pi.
