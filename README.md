@@ -6,6 +6,11 @@ Le Pi range l'original, fabrique les versions web et tient le catalogue.
 
 ## Essayer sans matériel (Mac)
 
+Le plus simple : `./essayer.sh`. Il installe ce qu'il faut, lance l'appli et récupère tout seul
+les nouveautés de GitHub toutes les 15 secondes ; l'appli se relance d'elle-même.
+
+Ou à la main :
+
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 STATION_DATA=/tmp/atelier .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
