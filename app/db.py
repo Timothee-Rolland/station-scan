@@ -84,6 +84,11 @@ def init() -> None:
     config.ensure_dirs()
     with tx() as c:
         c.executescript(SCHEMA)
+        cols = {r[1] for r in c.execute("PRAGMA table_info(oeuvres)")}
+        if "sens" not in cols:  # ajout de colonnes sur une base existante
+            c.execute("ALTER TABLE oeuvres ADD COLUMN sens TEXT NOT NULL DEFAULT 'droite'")
+        if "assemblage" not in cols:
+            c.execute("ALTER TABLE oeuvres ADD COLUMN assemblage TEXT")
         if c.execute("SELECT COUNT(*) FROM techniques").fetchone()[0] == 0:
             c.executemany(
                 "INSERT INTO techniques (nom, lettre, ordre) VALUES (?, ?, ?)",

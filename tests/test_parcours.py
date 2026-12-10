@@ -114,3 +114,63 @@ def test_depot_d_un_vrai_fichier(client, tmp_path):
     assert p["dpi"] == 300 and abs(p["largeur_px"] - 2000) < 30
     assert client.post(f"/api/oeuvres/{o['id']}/fichier",
                        files={"fichier": ("x.gif", b"GIF", "image/gif")}).status_code == 422
+
+
+def _oeuvre_peinte(w, h, graine=1):
+    import random
+    from PIL import Image, ImageDraw
+    random.seed(graine)
+    im = Image.new("RGB", (w, h), (235, 222, 200)); d = ImageDraw.Draw(im)
+    for _ in range(int(w * h / 4000)):
+        x, y, r = random.randint(0, w), random.randint(0, h), random.randint(4, 60)
+        d.ellipse((x, y, x + r, y + r), fill=tuple(random.randint(0, 255) for _ in range(3)))
+    return im
+
+
+def _deposer(client, oid, img, tmp_path, nom="s.jpg", refaire=None):
+    chemin = tmp_path / nom
+    img.save(chemin, dpi=(300, 300), quality=95)
+    url = f"/api/oeuvres/{oid}/fichier" + (f"?refaire={refaire}" if refaire else "")
+    with open(chemin, "rb") as f:
+        assert client.post(url, files={"fichier": (nom, f, "image/jpeg")}).status_code == 200
+    return attendre(client, oid)
+
+
+def test_redressement_et_cadrage_manuel(client, tmp_path):
+    from PIL import Image
+    vitre = Image.new("RGB", (3508, 4960), (246, 246, 242))
+    oeuvre = _oeuvre_peinte(1800, 2400).rotate(-3, expand=True, fillcolor=(246, 246, 242))
+    vitre.paste(oeuvre, (500, 600))
+    o = client.post("/api/oeuvres", json={"format": "a3"}).json()
+    o = _deposer(client, o["id"], vitre, tmp_path)
+    p = o["parties"][0]
+    assert abs(p["cadrage"]["angle"] - 3) < 0.3
+    assert abs(p["largeur_px"] - 1800) < 25 and abs(p["hauteur_px"] - 2400) < 25
+    assert p["entier"] and client.get(p["entier"]).status_code == 200
+    # cadrage à la main : moitié gauche, un quart de tour
+    r = client.put(f"/api/parties/{p['id']}/cadrage",
+                   json={"quarts": 1, "angle": 0, "boite": [0, 0, 0.5, 1]}).json()
+    q = r["parties"][0]
+    assert q["cadrage"]["quarts"] == 1 and q["largeur_px"] == 2480 and q["hauteur_px"] == 3508
+    # retour à l'automatique
+    r = client.put(f"/api/parties/{p['id']}/cadrage?auto=true").json()
+    assert abs(r["parties"][0]["cadrage"]["angle"] - 3) < 0.3
+
+
+def test_assemblage_leporello(client, tmp_path):
+    from PIL import Image
+    grand = _oeuvre_peinte(3000, 1100, graine=5)
+    morceaux = [grand.crop((0, 0, 1200, 1100)), grand.crop((900, 0, 2100, 1100)), grand.crop((1850, 0, 3000, 1100))]
+    o = client.post("/api/oeuvres", json={"format": "plusieurs"}).json()
+    for i, m in enumerate(morceaux):
+        vitre = Image.new("RGB", (m.width + 200, m.height + 200), (246, 246, 242))
+        vitre.paste(m, (100, 100))
+        o = _deposer(client, o["id"], vitre, tmp_path, f"p{i}.jpg")
+    o = client.post(f"/api/oeuvres/{o['id']}/assembler").json()
+    asm = o["assemblage"]
+    assert asm["fiable"], asm
+    v = client.post(f"/api/oeuvres/{o['id']}/valider").json()
+    with Image.open(tmp_path / "archives" / v["code"] / f"{v['code']}.jpg") as im:
+        assert abs(im.width - 3000) < 15, im.size
+    assert (tmp_path / "archives" / v["code"] / "parties" / f"{v['code']}-p2.jpg").exists()
+    assert abs(v["largeur_cm"] - 3000 / 300 * 2.54) < 0.3

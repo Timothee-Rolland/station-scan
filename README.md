@@ -48,6 +48,17 @@ hors du catalogue :
 
 Le nom de l'artiste se règle par `STATION_ARTISTE`.
 
+### Cadrage, redressement, assemblage
+
+- Détection automatique : couleur du capot mesurée sur le pourtour, poussières ignorées, œuvre
+  redressée si elle est penchée (jusqu'à 20°).
+- « Ajuster le cadrage » : coins du cadre au doigt ou à la souris, quart de tour, redressement fin,
+  retour à l'automatique.
+- Œuvres en plusieurs scans : les parties (qui se chevauchent de 3 à 5 cm, de gauche à droite ou de
+  haut en bas) sont raccordées automatiquement avec un fondu. Un raccord douteux est signalé et les
+  parties sont alors posées côte à côte. L'image assemblée devient l'original ; chaque partie est
+  gardée dans `archives/<code>/parties/` et en version web `<code>-pN-*.webp`.
+
 ### Trois façons de recevoir le scan (`STATION_SCANNER`)
 
 - `simulation` : pour développer et faire essayer l'interface.

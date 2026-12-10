@@ -35,9 +35,9 @@
   }
 
   // ---------- navigation ----------
-  var TITRES = { accueil: "Atelier", fiche: "Nouvelle œuvre", scan: "Scanner", verif: "Vérifier le scan", fin: "C'est enregistré" };
+  var TITRES = { accueil: "Atelier", fiche: "Nouvelle œuvre", scan: "Scanner", verif: "Vérifier le scan", cadrage: "Ajuster le cadrage", fin: "C'est enregistré" };
   function afficher(nom, sansHistorique) {
-    ["accueil","fiche","scan","verif","fin"].forEach(function (n) { $("ecran-" + n).hidden = n !== nom; });
+    ["accueil","fiche","scan","verif","cadrage","fin"].forEach(function (n) { $("ecran-" + n).hidden = n !== nom; });
     $("titre-ecran").textContent = TITRES[nom];
     if (!sansHistorique) historique.push(nom);
     $("btn-retour").style.visibility = (nom === "fiche" || nom === "scan") ? "visible" : "hidden";
@@ -182,7 +182,9 @@
     $("consigne-3").innerHTML = ref.pilotage ? "Touchez « Scanner »." : "Appuyez sur <b>« Œuvre »</b> sur l'écran de l'imprimante.";
 
     var prets = o.parties.filter(function (p) { return p.etat === "pret"; });
-    var zone = $("parties"); zone.innerHTML = ""; zone.hidden = !o.plusieurs_parties;
+    var zone = $("parties"); zone.innerHTML = ""; $("parties-bloc").hidden = !o.plusieurs_parties;
+    $("sens-droite").setAttribute("aria-pressed", o.sens !== "bas" ? "true" : "false");
+    $("sens-bas").setAttribute("aria-pressed", o.sens === "bas" ? "true" : "false");
     if (o.plusieurs_parties) {
       prets.forEach(function (p) {
         var b = document.createElement("button"); b.className = "partie"; b.type = "button";
@@ -213,7 +215,7 @@
     }
     if (o.plusieurs_parties && prets.length) {
       var fin = document.createElement("button"); fin.className = "btn"; fin.textContent = "C'était la dernière · vérifier";
-      fin.onclick = function () { dessinerVerif(o, prets[0]); };
+      fin.onclick = function () { verifierAssemblage(o); };
       act.appendChild(fin);
     }
   }
@@ -239,30 +241,94 @@
       api("GET", "/api/oeuvres/" + oeuvre.id).then(ouvrirOeuvre).catch(surveiller);
     }, 1500);
   }
-  function dessinerVerif(o, p) {
+  function verifierAssemblage(o) {
     afficher("verif");
-    $("verif-apercu").src = p.apercu;
-    $("verif-detail").src = p.detail;
-    $("verif-apercu").onclick = function () { Visionneuse.ouvrir(p.apercu, p.id); };
-    $("verif-detail").onclick = function () { Visionneuse.ouvrir(p.apercu, p.id); };
+    $("verif-calcul").hidden = false; $("verif-figure").hidden = true;
+    api("POST", "/api/oeuvres/" + o.id + "/assembler").then(function (o2) { oeuvre = o2; dessinerVerif(o2); })
+      .catch(function (e) { $("verif-calcul").hidden = true; alerte(e); dessinerScan(o, false, null); });
+  }
+  function ajouterControle(ul, ok, texte) {
+    var li = document.createElement("li"); li.className = ok ? "ok" : "alerte"; li.textContent = texte; ul.appendChild(li);
+  }
+  function dessinerVerif(o, choisie) {
+    oeuvre = o;
+    if ($("ecran-verif").hidden) afficher("verif");
+    var parties = o.parties.filter(function (x) { return x.etat === "pret"; });
+    var multi = o.plusieurs_parties && parties.length > 1;
+    if (multi && !o.assemblage) return verifierAssemblage(o);
+    var p = parties[0];
+    $("verif-calcul").hidden = true; $("verif-figure").hidden = false;
+    var apercu = multi ? o.assemblage.apercu : p.apercu;
+    $("verif-apercu").src = apercu;
+    $("verif-apercu").onclick = function () { Visionneuse.ouvrir(apercu, multi ? null : p.id); };
+    $("verif-detail-bloc").hidden = multi;
+    if (!multi) {
+      $("verif-detail").src = p.detail;
+      $("verif-detail").onclick = function () { Visionneuse.ouvrir(p.apercu, p.id); };
+    }
+    $("btn-cadrage").hidden = multi;
+    $("btn-cadrage").onclick = function () { ouvrirCadrage(p); };
     $("verif-resume").innerHTML = "<p class='fort'></p>";
     $("verif-resume").querySelector("p").textContent = resumeTexte(o);
+
+    // vignettes des parties (multi) : toucher = ajuster le cadrage de cette partie
+    $("verif-parties-bloc").hidden = !multi;
+    var zp = $("verif-parties"); zp.innerHTML = "";
+    var douteuses = multi ? o.assemblage.douteuses : [];
+    if (multi) parties.forEach(function (x) {
+      var b = document.createElement("button"); b.type = "button"; b.className = "partie";
+      b.innerHTML = "<img alt=''><span></span>";
+      b.querySelector("img").src = x.apercu;
+      b.querySelector("span").textContent = "Partie " + x.numero;
+      b.onclick = function () { ouvrirCadrage(x); };
+      zp.appendChild(b);
+    });
+
     var ul = $("verif-controles"); ul.innerHTML = "";
-    var parties = o.parties.filter(function (x) { return x.etat === "pret"; });
     var larg = 0, haut = 0;
     parties.forEach(function (x) {
-      ["bords", "nettete", "lumiere"].forEach(function (k) {
+      ["bords", "nettete", "lumiere", "redresse"].forEach(function (k) {
         var c = x.controles[k]; if (!c) return;
-        if (parties.length > 1 && c.ok) return;
-        var li = document.createElement("li"); li.className = c.ok ? "ok" : "alerte";
-        li.textContent = (parties.length > 1 ? "Partie " + x.numero + " : " : "") + c.texte; ul.appendChild(li);
+        if (multi && c.ok) return;
+        ajouterControle(ul, c.ok, (multi ? "Partie " + x.numero + " : " : "") + c.texte);
       });
       larg += x.largeur_px / x.dpi * 2.54; haut = Math.max(haut, x.hauteur_px / x.dpi * 2.54);
     });
-    if (parties.length > 1 && !ul.children.length) { var li = document.createElement("li"); li.className = "ok"; li.textContent = "Toutes les parties sont correctes"; ul.appendChild(li); }
+    if (multi) {
+      douteuses.forEach(function (n) {
+        ajouterControle(ul, false, "Raccord incertain entre les parties " + n + " et " + (n + 1) +
+          " : elles sont posées côte à côte. Vérifiez le chevauchement ou refaites la partie " + (n + 1) + ".");
+      });
+      if (!ul.children.length) ajouterControle(ul, true, "Les " + parties.length + " parties sont bien raccordées");
+      // dimensions de l'image assemblée, à l'échelle de la première partie
+      var ech = parties[0].largeur_px / o.assemblage.largeurs_apercu[0] / parties[0].dpi * 2.54;
+      var js = o.assemblage.jointures, sensBas = o.sens === "bas";
+      var L = 0, Hm = 0;
+      o.assemblage.largeurs_apercu.forEach(function (w, i) {
+        var h = o.assemblage.hauteurs_apercu[i];
+        var rec = i > 0 && js[i - 1].score >= 0.6 ? js[i - 1].recouvrement : 0;
+        if (sensBas) { L += h - rec; Hm = Math.max(Hm, w); } else { L += w - rec; Hm = Math.max(Hm, h); }
+      });
+      larg = sensBas ? Hm * ech : L * ech; haut = sensBas ? L * ech : Hm * ech;
+    }
     $("verif-dimensions").textContent = "Dimensions mesurées : " + larg.toFixed(1).replace(".", ",") + " × " + haut.toFixed(1).replace(".", ",") + " cm";
     $("btn-refaire").textContent = o.plusieurs_parties ? "Revenir aux parties" : "Refaire le scan";
   }
+  function ouvrirCadrage(p) {
+    afficher("cadrage");
+    Cadrage.ouvrir(p, function (cad, auto) {
+      var b = $("cad-ok"); b.disabled = true; b.textContent = "Application…";
+      var url = "/api/parties/" + p.id + "/cadrage" + (auto ? "?auto=true" : "");
+      api("PUT", url, auto ? undefined : cad).then(function (o) {
+        historique.pop(); dessinerVerif(o);
+      }).catch(alerte).then(function () { b.disabled = false; b.textContent = "Appliquer"; });
+    }, function () { historique.pop(); dessinerVerif(oeuvre); });
+  }
+  function changerSens(sens) {
+    api("PUT", "/api/oeuvres/" + oeuvre.id + "/sens", { sens: sens }).then(function (o) { dessinerScan(o, false, null); }).catch(alerte);
+  }
+  $("sens-droite").onclick = function () { changerSens("droite"); };
+  $("sens-bas").onclick = function () { changerSens("bas"); };
   $("btn-refaire").onclick = function () {
     if (oeuvre.plusieurs_parties) return dessinerScan(oeuvre, false, null);
     lancerScan(1);
@@ -277,8 +343,7 @@
     api("POST", "/api/oeuvres/" + oeuvre.id + "/valider").then(function (o) {
       oeuvre = o;
       $("fin-code").textContent = o.code;
-      var base = o.plusieurs_parties ? o.code + "-p1" : o.code;
-      $("fin-vignette").src = "/media/web/" + base + "-480.webp";
+      $("fin-vignette").src = "/media/web/" + o.code + "-480.webp";
       afficher("fin");
     }).catch(alerte).then(function () { b.disabled = false; b.textContent = "Valider · œuvre suivante"; });
   };

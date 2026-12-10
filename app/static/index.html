@@ -81,7 +81,15 @@
   <!-- SCAN -->
   <section id="ecran-scan" class="ecran" hidden>
     <div class="carte resume" id="scan-resume"></div>
-    <div id="parties" class="parties" hidden></div>
+    <div id="parties-bloc" hidden>
+      <div id="parties" class="parties"></div>
+      <div class="sens">
+        <span>Sens :</span>
+        <button class="puce" id="sens-droite" type="button">→ de gauche à droite</button>
+        <button class="puce" id="sens-bas" type="button">↓ de haut en bas</button>
+      </div>
+      <p class="discret">Faites chevaucher chaque partie avec la précédente de 3 à 5 cm, dans le même sens : l'œuvre sera assemblée automatiquement.</p>
+    </div>
     <div id="scan-consignes" class="carte">
       <div class="vitre" aria-hidden="true"><div class="coin"></div><div class="feuille"></div></div>
       <ol class="consignes">
@@ -100,11 +108,21 @@
   <!-- VERIFICATION -->
   <section id="ecran-verif" class="ecran" hidden>
     <div class="verif">
-      <figure class="image-entiere"><img id="verif-apercu" alt="Scan de l'œuvre"><figcaption>Touchez l'image pour l'agrandir</figcaption></figure>
+      <div class="verif-image">
+        <div id="verif-calcul" class="carte attente" hidden><div class="roue"></div><p>Assemblage des parties…</p></div>
+        <figure class="image-entiere" id="verif-figure"><img id="verif-apercu" alt="Scan de l'œuvre"><figcaption>Touchez l'image pour l'agrandir</figcaption></figure>
+        <button class="btn" id="btn-cadrage">✂︎ Ajuster le cadrage</button>
+        <div id="verif-parties-bloc" hidden>
+          <h2>Les parties <span class="discret">(touchez pour ajuster le cadrage)</span></h2>
+          <div id="verif-parties" class="parties"></div>
+        </div>
+      </div>
       <div class="verif-infos">
         <div class="carte resume" id="verif-resume"></div>
-        <h2>Détail en taille réelle</h2>
-        <figure class="detail"><img id="verif-detail" alt="Détail du scan"></figure>
+        <div id="verif-detail-bloc">
+          <h2>Détail en taille réelle</h2>
+          <figure class="detail"><img id="verif-detail" alt="Détail du scan"></figure>
+        </div>
         <ul id="verif-controles" class="controles"></ul>
         <p class="dimensions" id="verif-dimensions"></p>
       </div>
@@ -115,6 +133,34 @@
         <button class="btn" id="btn-refaire">Refaire le scan</button>
         <button class="btn danger" id="btn-annuler">Annuler</button>
       </div>
+    </div>
+  </section>
+
+  <!-- AJUSTER LE CADRAGE -->
+  <section id="ecran-cadrage" class="ecran" hidden>
+    <p class="aide-cadrage">Faites glisser les coins ou le cadre.</p>
+    <div class="cad-zone" id="cad-zone">
+      <canvas id="cad-canvas"></canvas>
+      <div class="cad-cadre" id="cad-cadre">
+        <span class="poignee" data-coin="hg"></span><span class="poignee" data-coin="hd"></span>
+        <span class="poignee" data-coin="bg"></span><span class="poignee" data-coin="bd"></span>
+      </div>
+    </div>
+    <div class="cad-outils">
+      <button class="btn" id="cad-quart">↻ Quart de tour</button>
+      <div class="cad-redresser">
+        <label for="cad-angle">Redresser <b id="cad-angle-val">0°</b></label>
+        <div class="ligne">
+          <button class="btn petit" id="cad-moins" aria-label="Tourner un peu à gauche">−</button>
+          <input type="range" id="cad-angle" min="-20" max="20" step="0.1" value="0">
+          <button class="btn petit" id="cad-plus" aria-label="Tourner un peu à droite">+</button>
+        </div>
+      </div>
+      <button class="btn lien" id="cad-auto">Revenir au cadrage automatique</button>
+    </div>
+    <div class="barre-action pile">
+      <button class="btn principal geant" id="cad-ok">Appliquer</button>
+      <button class="btn" id="cad-annuler">Annuler</button>
     </div>
   </section>
 
@@ -184,6 +230,7 @@
 </div>
 
 <script src="/static/visionneuse.js"></script>
+<script src="/static/cadrage.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

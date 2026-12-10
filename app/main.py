@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import config, db, imaging, metadonnees, scanner
+from . import assemblage, config, db, imaging, metadonnees, scanner
 
 log = logging.getLogger("station")
 STATIC = Path(__file__).parent / "static"
@@ -40,6 +40,12 @@ def _row(r) -> dict:
     return dict(r) if r else None
 
 
+def _url(chemin) -> Optional[str]:
+    if not chemin:
+        return None
+    return "/media/" + Path(chemin).relative_to(config.DATA_DIR).as_posix() + f"?v={int(Path(chemin).stat().st_mtime) if Path(chemin).exists() else 0}"
+
+
 def _oeuvre(c, oid: int) -> dict:
     o = _row(c.execute("SELECT * FROM oeuvres WHERE id=?", (oid,)).fetchone())
     if not o:
@@ -48,13 +54,21 @@ def _oeuvre(c, oid: int) -> dict:
     parties = [dict(p) for p in c.execute(
         "SELECT * FROM parties WHERE oeuvre_id=? AND etat!='remplacee' ORDER BY numero", (oid,))]
     for p in parties:
-        p["controles"] = json.loads(p["controles"])
-        p["controles"].pop("_boite", None)
+        ctrl = json.loads(p["controles"])
+        p["cadrage"] = ctrl.pop("_cadrage", None)
+        p["cadrage_auto"] = ctrl.pop("_auto", None)
+        entier = ctrl.pop("_entier", None)
+        ctrl.pop("_boite", None)
+        p["controles"] = ctrl
+        p["entier"] = _url(entier)
         for k in ("apercu", "detail"):
-            if p[k]:
-                p[k] = "/media/" + Path(p[k]).relative_to(config.DATA_DIR).as_posix()
+            p[k] = _url(p[k])
         p.pop("fichier")
     o["parties"] = parties
+    asm = json.loads(o["assemblage"]) if o.get("assemblage") else None
+    if asm:
+        asm["apercu"] = _url(asm["apercu"])
+    o["assemblage"] = asm
     if o["serie_id"]:
         s = c.execute("SELECT nom FROM series WHERE id=?", (o["serie_id"],)).fetchone()
         o["serie"] = s["nom"] if s else None
@@ -77,13 +91,17 @@ def _nouveau_code(c, oeuvre: dict) -> str:
             return code
 
 
-def _traiter_fichier(oid: int, pid: int, fichier: Path, dpi: int) -> None:
+def _traiter_fichier(oid: int, pid: int, fichier: Path, dpi: int, cadrage: Optional[dict] = None) -> None:
     dossier = config.WORK_DIR / f"oeuvre-{oid}"
     dossier.mkdir(parents=True, exist_ok=True)
     try:
-        a, ap, de = imaging.preparer_verification(fichier, dpi, dossier, f"p{pid}")
-        controles = dict(a.controles, _boite=list(a.boite))
+        a, cadrage_final, ap, de, en = imaging.preparer_verification(fichier, dossier, f"p{pid}", cadrage)
+        auto = cadrage_final if cadrage is None else None
         with db.tx() as c:
+            if auto is None:
+                ancien = json.loads(c.execute("SELECT controles FROM parties WHERE id=?", (pid,)).fetchone()[0])
+                auto = ancien.get("_auto")
+            controles = dict(a.controles, _cadrage=cadrage_final, _auto=auto, _entier=str(en))
             c.execute("""UPDATE parties SET etat='pret', fichier=?, apercu=?, detail=?,
                          largeur_px=?, hauteur_px=?, dpi=?, controles=? WHERE id=?""",
                       (str(fichier), str(ap), str(de), a.largeur_px, a.hauteur_px, dpi,
@@ -287,7 +305,7 @@ def _nouvelle_partie(oid: int, refaire: Optional[int]) -> Optional[int]:
         else:
             numero = len(o["parties"]) + 1
         cur = c.execute("INSERT INTO parties (oeuvre_id, numero) VALUES (?,?)", (oid, numero))
-        c.execute("UPDATE oeuvres SET etat='attente' WHERE id=?", (oid,))
+        c.execute("UPDATE oeuvres SET etat='attente', assemblage=NULL WHERE id=?", (oid,))
         return cur.lastrowid
 
 
@@ -320,6 +338,61 @@ def deposer_fichier(oid: int, fichier: UploadFile, refaire: Optional[int] = None
     return lire(oid)
 
 
+def _invalider_assemblage(oid: int) -> None:
+    with db.tx() as c:
+        c.execute("UPDATE oeuvres SET assemblage=NULL WHERE id=?", (oid,))
+
+
+def _calculer_assemblage(oid: int) -> dict:
+    """Raccord des parties sur les aperçus : rapide, sert à l'écran de vérification
+    et donne les décalages reportés en pleine définition à la validation."""
+    from PIL import Image
+    with db.tx() as c:
+        sens = c.execute("SELECT sens FROM oeuvres WHERE id=?", (oid,)).fetchone()["sens"]
+        parties = c.execute("SELECT * FROM parties WHERE oeuvre_id=? AND etat='pret' ORDER BY numero",
+                            (oid,)).fetchall()
+    apercus = [Image.open(p["apercu"]).convert("RGB") for p in parties]
+    # même échelle pour toutes les parties (celle de la première)
+    ref = parties[0]["largeur_px"] / apercus[0].width
+    apercus = [a.resize((max(1, round(p["largeur_px"] / ref)), max(1, round(p["hauteur_px"] / ref))))
+               for a, p in zip(apercus, parties)]
+    js = assemblage.analyser(apercus, sens)
+    image = assemblage.assembler(apercus, js, [1.0] * len(apercus), sens)
+    image.thumbnail((2400, 2400))
+    chemin = config.WORK_DIR / f"oeuvre-{oid}" / "assemblage-apercu.jpg"
+    imaging._jpeg(image, chemin, 82)
+    asm = {"jointures": [vars(j) for j in js], "fiable": all(j.fiable for j in js),
+           "douteuses": [i + 1 for i, j in enumerate(js) if not j.fiable],
+           "largeurs_apercu": [a.width for a in apercus], "hauteurs_apercu": [a.height for a in apercus],
+           "apercu": str(chemin)}
+    with db.tx() as c:
+        c.execute("UPDATE oeuvres SET assemblage=? WHERE id=?", (json.dumps(asm), oid))
+    return asm
+
+
+@app.post("/api/oeuvres/{oid}/assembler")
+def assembler(oid: int):
+    with db.tx() as c:
+        o = _oeuvre(c, oid)
+    prets = [p for p in o["parties"] if p["etat"] == "pret"]
+    if len(prets) < 2:
+        raise HTTPException(409, "Il faut au moins deux parties")
+    _calculer_assemblage(oid)
+    return lire(oid)
+
+
+class Sens(BaseModel):
+    sens: str = Field(pattern="^(droite|bas)$")
+
+
+@app.put("/api/oeuvres/{oid}/sens")
+def changer_sens(oid: int, s: Sens):
+    with db.tx() as c:
+        _oeuvre(c, oid)
+        c.execute("UPDATE oeuvres SET sens=?, assemblage=NULL WHERE id=?", (s.sens, oid))
+    return lire(oid)
+
+
 @app.post("/api/oeuvres/{oid}/valider")
 def valider(oid: int):
     with db.tx() as c:
@@ -330,6 +403,7 @@ def valider(oid: int):
                             (oid,)).fetchall()
         if not parties or any(p["etat"] != "pret" for p in o["parties"]):
             raise HTTPException(409, "Il reste un scan en cours ou en erreur")
+        o_brut = c.execute("SELECT sens, assemblage FROM oeuvres WHERE id=?", (oid,)).fetchone()
         code = _nouveau_code(c, o)
         arch = config.ARCHIVE_DIR / code
         arch.mkdir(parents=True, exist_ok=True)
@@ -341,15 +415,37 @@ def valider(oid: int):
         fiche = dict(o, code=code, largeur_cm=larg, hauteur_cm=haut,
                      techniques_noms=[noms[t] for t in o["techniques"] if t in noms])
         d = metadonnees.description(fiche)
-        for p in parties:
+        if len(parties) == 1:
+            p = parties[0]
             ctrl = json.loads(p["controles"])
-            seule = len(parties) == 1
-            base = code if seule else f"{code}-p{p['numero']}"
-            partie = "" if seule else f"partie {p['numero']} sur {len(parties)}"
-            imaging.archiver(Path(p["fichier"]), tuple(ctrl["_boite"]), p["dpi"],
-                             arch / f"{base}.jpg", config.WEB_DIR, base,
-                             exif=metadonnees.exif(d, p["dpi"], partie),
-                             xmp=metadonnees.xmp(d, p["dpi"], partie))
+            img = imaging.recadrer(Path(p["fichier"]), ctrl["_cadrage"])
+            imaging.enregistrer(img, p["dpi"], arch / f"{code}.jpg", config.WEB_DIR, code,
+                                exif=metadonnees.exif(d, p["dpi"]), xmp=metadonnees.xmp(d, p["dpi"]))
+        else:
+            asm = json.loads(o_brut["assemblage"]) if o_brut["assemblage"] else _calculer_assemblage(oid)
+            images, echelles = [], []
+            for p in parties:
+                ctrl = json.loads(p["controles"])
+                img = imaging.recadrer(Path(p["fichier"]), ctrl["_cadrage"])
+                partie = f"partie {p['numero']} sur {len(parties)}"
+                base = f"{code}-p{p['numero']}"
+                imaging.enregistrer(img, p["dpi"], arch / "parties" / f"{base}.jpg", config.WEB_DIR, base,
+                                    tailles=(800, imaging.VIGNETTE_PX),
+                                    exif=metadonnees.exif(d, p["dpi"], partie),
+                                    xmp=metadonnees.xmp(d, p["dpi"], partie))
+                images.append(img)
+            # les aperçus ont été mis à l'échelle de la première partie
+            ref = parties[0]["largeur_px"] / asm["largeurs_apercu"][0]
+            echelles = [ref] * len(images)
+            js = [assemblage.Jointure(**j) for j in asm["jointures"]]
+            tout = assemblage.assembler(images, js, echelles, o_brut["sens"])
+            del images
+            dpi = parties[0]["dpi"]
+            larg, haut = round(tout.width / dpi * 2.54, 1), round(tout.height / dpi * 2.54, 1)
+            fiche.update(largeur_cm=larg, hauteur_cm=haut)
+            d = metadonnees.description(fiche)
+            imaging.enregistrer(tout, dpi, arch / f"{code}.jpg", config.WEB_DIR, code,
+                                exif=metadonnees.exif(d, dpi), xmp=metadonnees.xmp(d, dpi))
         (arch / "fiche.json").write_text(json.dumps(dict(fiche, metadonnees=d), ensure_ascii=False, indent=1, default=str))
         c.execute("""UPDATE oeuvres SET code=?, etat='validee', largeur_cm=?, hauteur_cm=?,
                      validee_le=datetime('now','localtime') WHERE id=?""", (code, larg, haut, oid))
@@ -378,8 +474,8 @@ def catalogue(limite: int = 60):
         out = []
         for r in rows:
             d = dict(r, techniques=json.loads(r["techniques"]))
-            base = d["code"] if not d["plusieurs_parties"] else f"{d['code']}-p1"
-            d["vignette"] = f"/media/web/{base}-{imaging.VIGNETTE_PX}.webp"
+            d["vignette"] = f"/media/web/{d['code']}-{imaging.VIGNETTE_PX}.webp"
+            d.pop("assemblage", None)
             out.append(d)
         return out
 
@@ -388,7 +484,7 @@ def catalogue(limite: int = 60):
 
 @app.get("/api/parties/{pid}/zone")
 def zone(pid: int, x0: float, y0: float, x1: float, y1: float, largeur: int = 1200):
-    """Zoom de la visionneuse : un morceau du scan en pleine définition."""
+    """Zoom de la visionneuse : un morceau du scan recadré, en pleine définition."""
     with db.tx() as c:
         p = c.execute("SELECT * FROM parties WHERE id=?", (pid,)).fetchone()
         if not p:
@@ -396,21 +492,46 @@ def zone(pid: int, x0: float, y0: float, x1: float, y1: float, largeur: int = 12
         code = c.execute("SELECT code FROM oeuvres WHERE id=?", (p["oeuvre_id"],)).fetchone()["code"]
     ctrl = json.loads(p["controles"])
     source = Path(p["fichier"]) if p["fichier"] else None
-    boite = tuple(ctrl.get("_boite", (0, 0, 0, 0)))
+    cadrage = ctrl.get("_cadrage") or imaging.cadrage_vide()
     if code:  # après validation : l'original recadré est dans les archives
         arch = config.ARCHIVE_DIR / code
-        cands = [arch / f"{code}-p{p['numero']}.jpg", arch / f"{code}.jpg"]
+        cands = [arch / "parties" / f"{code}-p{p['numero']}.jpg", arch / f"{code}.jpg"]
         source = next((x for x in cands if x.exists()), None)
-        if source:
-            from PIL import Image
-            with Image.open(source) as im:
-                boite = (0, 0, im.width, im.height)
+        cadrage = imaging.cadrage_vide()
     if not source or not source.exists():
         raise HTTPException(404)
     if x1 <= x0 or y1 <= y0:
         raise HTTPException(422)
-    return Response(imaging.zone(source, boite, x0, y0, x1, y1, largeur), media_type="image/jpeg",
+    return Response(imaging.zone(source, cadrage, x0, y0, x1, y1, largeur), media_type="image/jpeg",
                     headers={"Cache-Control": "private, max-age=3600"})
+
+
+class Cadrage(BaseModel):
+    quarts: int = Field(ge=0, le=3)
+    angle: float = Field(ge=-45, le=45)
+    boite: list[float] = Field(min_length=4, max_length=4)
+
+
+@app.put("/api/parties/{pid}/cadrage")
+def changer_cadrage(pid: int, cad: Optional[Cadrage] = None, auto: bool = False):
+    """« Ajuster le cadrage » : applique le cadrage choisi à la main (ou revient à l'automatique)."""
+    with db.tx() as c:
+        p = c.execute("SELECT * FROM parties WHERE id=?", (pid,)).fetchone()
+        if not p or p["etat"] != "pret":
+            raise HTTPException(404, "Scan introuvable")
+        o = c.execute("SELECT etat FROM oeuvres WHERE id=?", (p["oeuvre_id"],)).fetchone()
+        if o["etat"] not in ("attente", "verification"):
+            raise HTTPException(409, "Cette œuvre est déjà enregistrée")
+    if auto or cad is None:
+        nouveau = None  # redétection
+    else:
+        b = [min(1.0, max(0.0, v)) for v in cad.boite]
+        if b[2] - b[0] < 0.02 or b[3] - b[1] < 0.02:
+            raise HTTPException(422, "Cadre trop petit")
+        nouveau = {"quarts": cad.quarts, "angle": round(cad.angle, 2), "boite": b}
+    _traiter_fichier(p["oeuvre_id"], pid, Path(p["fichier"]), p["dpi"] or config.SCAN_DPI, nouveau)
+    _invalider_assemblage(p["oeuvre_id"])
+    return lire(p["oeuvre_id"])
 
 
 @app.get("/media/{chemin:path}")
