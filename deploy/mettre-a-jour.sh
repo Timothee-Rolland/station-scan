@@ -15,7 +15,7 @@ cd "$DEPOT"
 G="sudo -u atelier git"
 ancien=$($G rev-parse HEAD)
 $G pull --ff-only
-/opt/station-scan/venv/bin/pip install -q -r requirements.txt
+sudo -u atelier /opt/station-scan/venv/bin/pip install -q -r requirements.txt
 systemctl restart station-scan
 
 for i in $(seq 20); do
