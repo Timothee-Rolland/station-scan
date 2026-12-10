@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -166,6 +166,7 @@ def referentiel():
                        for r in c.execute("SELECT * FROM series ORDER BY nom COLLATE NOCASE")],
             "formats": FORMATS,
             "pilotage": scanner.peut_piloter(),
+            "depot_fichier": config.SCANNER_MODE == "simulation" or config.DEPOT_FICHIER,
         }
 
 
@@ -264,15 +265,14 @@ def lire(oid: int):
         return _oeuvre(c, oid)
 
 
-@app.post("/api/oeuvres/{oid}/scanner")
-def scanner_partie(oid: int, refaire: Optional[int] = None):
-    """Démarre le scan d'une nouvelle partie (ou remplace la partie `refaire`)."""
+def _nouvelle_partie(oid: int, refaire: Optional[int]) -> Optional[int]:
+    """Prépare la partie à scanner (ou la remplace). None si un scan est déjà en cours."""
     with db.tx() as c:
         o = _oeuvre(c, oid)
         if o["etat"] not in ("attente", "verification"):
             raise HTTPException(409, "Cette œuvre est déjà enregistrée")
         if any(p["etat"] == "scan" for p in o["parties"]):
-            return o  # double appui : on ignore
+            return None  # double appui : on ignore
         if refaire:
             old = c.execute("SELECT * FROM parties WHERE oeuvre_id=? AND numero=? AND etat!='remplacee'",
                             (oid, refaire)).fetchone()
@@ -287,12 +287,37 @@ def scanner_partie(oid: int, refaire: Optional[int] = None):
         else:
             numero = len(o["parties"]) + 1
         cur = c.execute("INSERT INTO parties (oeuvre_id, numero) VALUES (?,?)", (oid, numero))
-        pid = cur.lastrowid
         c.execute("UPDATE oeuvres SET etat='attente' WHERE id=?", (oid,))
-        o = _oeuvre(c, oid)
-    if scanner.peut_piloter():
+        return cur.lastrowid
+
+
+@app.post("/api/oeuvres/{oid}/scanner")
+def scanner_partie(oid: int, refaire: Optional[int] = None):
+    """Démarre le scan d'une nouvelle partie (ou remplace la partie `refaire`)."""
+    pid = _nouvelle_partie(oid, refaire)
+    if pid and scanner.peut_piloter():
         threading.Thread(target=_lancer_scan, args=(oid, pid), daemon=True).start()
-    return o
+    return lire(oid)
+
+
+@app.post("/api/oeuvres/{oid}/fichier")
+def deposer_fichier(oid: int, fichier: UploadFile, refaire: Optional[int] = None):
+    """Utilise un fichier existant (vrai scan, photo) à la place d'un scan."""
+    ext = Path(fichier.filename or "").suffix.lower()
+    if ext not in scanner.FORMATS_IMAGE:
+        raise HTTPException(422, "Format non pris en charge : JPEG, PNG ou TIFF")
+    pid = _nouvelle_partie(oid, refaire)
+    if not pid:
+        raise HTTPException(409, "Un scan est déjà en cours")
+    dest = config.WORK_DIR / f"oeuvre-{oid}" / f"p{pid}-brut{ext}"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(ext + ".tmp")
+    with open(tmp, "wb") as f:
+        shutil.copyfileobj(fichier.file, f, 4 << 20)
+    tmp.replace(dest)
+    threading.Thread(target=_traiter_fichier, args=(oid, pid, dest, scanner.dpi_du_fichier(dest)),
+                     daemon=True).start()
+    return lire(oid)
 
 
 @app.post("/api/oeuvres/{oid}/valider")

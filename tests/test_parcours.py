@@ -97,3 +97,20 @@ def test_metadonnees_dans_les_fichiers(client, tmp_path):
             brut = im.info.get("xmp", b"")
             brut = brut.decode() if isinstance(brut, bytes) else brut
             assert "AOSourceInvNo" in brut and "Marée &amp; vent" in brut and "vers 1998" in brut
+
+
+def test_depot_d_un_vrai_fichier(client, tmp_path):
+    from PIL import Image
+    src = tmp_path / "vrai.jpg"
+    fond = Image.new("RGB", (3000, 4000), (250, 250, 248))
+    fond.paste(Image.new("RGB", (2000, 2500), (120, 60, 40)), (300, 300))
+    fond.save(src, dpi=(300, 300))
+    o = client.post("/api/oeuvres", json={"format": "a3"}).json()
+    with open(src, "rb") as f:
+        r = client.post(f"/api/oeuvres/{o['id']}/fichier", files={"fichier": ("vrai.jpg", f, "image/jpeg")})
+    assert r.status_code == 200
+    o = attendre(client, o["id"])
+    p = o["parties"][0]
+    assert p["dpi"] == 300 and abs(p["largeur_px"] - 2000) < 30
+    assert client.post(f"/api/oeuvres/{o['id']}/fichier",
+                       files={"fichier": ("x.gif", b"GIF", "image/gif")}).status_code == 422

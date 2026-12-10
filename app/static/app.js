@@ -203,6 +203,14 @@
     var b = document.createElement("button"); b.className = "btn principal geant"; b.textContent = ref.pilotage ? libelle : "J'ai posé l'œuvre";
     b.onclick = function () { lancerScan(erreur ? erreur.numero : null); };
     act.appendChild(b);
+    if (ref.depot_fichier) {
+      var choix = document.createElement("input");
+      choix.type = "file"; choix.accept = "image/jpeg,image/png,image/tiff,.tif,.tiff"; choix.hidden = true;
+      choix.onchange = function () { if (choix.files[0]) envoyerFichier(choix.files[0], erreur ? erreur.numero : null); };
+      var bf = document.createElement("button"); bf.className = "btn"; bf.textContent = "Utiliser un fichier";
+      bf.onclick = function () { choix.click(); };
+      act.appendChild(choix); act.appendChild(bf);
+    }
     if (o.plusieurs_parties && prets.length) {
       var fin = document.createElement("button"); fin.className = "btn"; fin.textContent = "C'était la dernière · vérifier";
       fin.onclick = function () { dessinerVerif(o, prets[0]); };
@@ -212,6 +220,18 @@
   function lancerScan(refaire) {
     var url = "/api/oeuvres/" + oeuvre.id + "/scanner" + (refaire ? "?refaire=" + refaire : "");
     api("POST", url).then(ouvrirOeuvre).catch(alerte);
+  }
+  function envoyerFichier(f, refaire) {
+    var fd = new FormData(); fd.append("fichier", f);
+    $("scan-consignes").hidden = true; $("scan-en-cours").hidden = false; $("actions-scan").innerHTML = "";
+    $("scan-en-cours").querySelector("p").innerHTML = "Envoi du fichier…<br><span class='discret'>" + Math.round(f.size / 1e6) + " Mo</span>";
+    var url = "/api/oeuvres/" + oeuvre.id + "/fichier" + (refaire ? "?refaire=" + refaire : "");
+    fetch(url, { method: "POST", body: fd }).then(function (r) {
+      return r.json().then(function (j) { if (!r.ok) throw new Error(j.detail || "Erreur"); return j; });
+    }).then(function (o) {
+      $("scan-en-cours").querySelector("p").innerHTML = "Scan en cours…<br><span class='discret'>Ne bougez pas l'œuvre.</span>";
+      ouvrirOeuvre(o);
+    }).catch(function (e) { alerte(e); ouvrirOeuvre(oeuvre); });
   }
   function surveiller() {
     clearTimeout(minuteur);

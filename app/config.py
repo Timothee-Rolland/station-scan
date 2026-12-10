@@ -24,6 +24,7 @@ TRASH_DIR = DATA_DIR / "corbeille"      # scans refaits ou annulés (jamais effa
 SCANNER_MODE = _env("STATION_SCANNER", "simulation")
 SCANNER_DEVICE = _env("STATION_SCANNER_DEVICE", "")  # ex. "airscan:e0:EPSON WF-7840 Series"
 SCAN_DPI = int(_env("STATION_DPI", "600"))
+DEPOT_FICHIER = _env("STATION_DEPOT_FICHIER", "0") == "1"  # bouton « Utiliser un fichier »
 SIMULATION_DELAY = float(_env("STATION_SIM_DELAY", "2"))
 
 ARTISTE = _env("STATION_ARTISTE", "Cécile Rolland-Haas")
