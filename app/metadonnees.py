@@ -117,3 +117,37 @@ def xmp(d: dict, dpi: int | None, partie: str = "") -> bytes:
 </x:xmpmeta>
 <?xpacket end="w"?>'''
     return paquet.encode("utf-8")
+
+
+def reecrire_jpeg(chemin, exif_bytes: bytes, xmp_bytes: bytes) -> None:
+    """Remplace l'EXIF et le XMP d'un JPEG sans toucher à l'image (aucune recompression)."""
+    from pathlib import Path
+    chemin = Path(chemin)
+    data = chemin.read_bytes()
+    if data[:2] != b"\xff\xd8":
+        raise ValueError("pas un JPEG")
+    i, garde = 2, []
+    while i < len(data):
+        if data[i] != 0xFF:
+            raise ValueError("JPEG illisible")
+        marqueur = data[i + 1]
+        if marqueur == 0xDA:          # début des données d'image : on garde tout le reste tel quel
+            break
+        longueur = int.from_bytes(data[i + 2:i + 4], "big")
+        segment = data[i:i + 2 + longueur]
+        contenu = segment[4:]
+        ancien = marqueur == 0xE1 and (contenu.startswith(b"Exif\x00") or contenu.startswith(b"http://ns.adobe.com/xap/1.0/\x00"))
+        if not ancien:
+            garde.append(segment)
+        i += 2 + longueur
+    def app1(charge: bytes) -> bytes:
+        if len(charge) + 2 > 0xFFFF:
+            raise ValueError("métadonnées trop longues")
+        return b"\xff\xe1" + (len(charge) + 2).to_bytes(2, "big") + charge
+    nouveaux = [app1(exif_bytes), app1(b"http://ns.adobe.com/xap/1.0/\x00" + xmp_bytes)]
+    # après APP0 (JFIF) s'il existe, sinon tout de suite après SOI
+    pos = 1 if garde and garde[0][:2] == b"\xff\xe0" else 0
+    sortie = b"\xff\xd8" + b"".join(garde[:pos] + nouveaux + garde[pos:]) + data[i:]
+    tmp = chemin.with_suffix(chemin.suffix + ".tmp")
+    tmp.write_bytes(sortie)
+    tmp.replace(chemin)

@@ -482,18 +482,89 @@ def annuler(oid: int):
 
 
 @app.get("/api/catalogue")
-def catalogue(limite: int = 60):
+def catalogue(limite: int = 60, q: str = ""):
+    """Œuvres enregistrées, les plus récentes d'abord. `q` cherche dans le code, le titre et la série."""
+    import unicodedata
+    plat = lambda t: unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode().lower()
+    mots = [plat(m) for m in q.split()]
     with db.tx() as c:
+        noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}
         rows = c.execute("""SELECT oeuvres.*, series.nom AS serie FROM oeuvres
-                            LEFT JOIN series ON series.id = oeuvres.serie_id
-                            WHERE etat='validee' ORDER BY validee_le DESC LIMIT ?""", (limite,)).fetchall()
+                             LEFT JOIN series ON series.id = oeuvres.serie_id
+                             WHERE etat='validee' ORDER BY validee_le DESC, oeuvres.id DESC""").fetchall()
         out = []
         for r in rows:
             d = dict(r, techniques=json.loads(r["techniques"]))
+            d["techniques_noms"] = [noms[t] for t in d["techniques"] if t in noms]
+            if mots:   # recherche sans accents ni majuscules, dans tous les champs utiles
+                texte = plat(" ".join(map(str, [d["code"], d["titre"], d["serie"], d["annee"], *d["techniques_noms"]])))
+                if not all(m in texte for m in mots):
+                    continue
+            if len(out) >= limite:
+                break
             d["vignette"] = f"/media/web/{d['code']}-{imaging.VIGNETTE_PX}.webp"
+            d["image"] = f"/media/web/{d['code']}-2000.webp"
             d.pop("assemblage", None)
             out.append(d)
         return out
+
+
+class Correction(BaseModel):
+    titre: Optional[str] = Field(default=None, max_length=200)
+    serie_id: Optional[int] = None
+    annee: Optional[int] = Field(default=None, ge=1940, le=2100)
+    mois: Optional[int] = Field(default=None, ge=1, le=12)
+    vers: bool = False
+    techniques: list[int] = []
+
+
+@app.put("/api/oeuvres/{oid}/fiche")
+def corriger(oid: int, f: Correction):
+    """Corrige la fiche d'une œuvre enregistrée et réécrit les métadonnées de tous ses fichiers.
+    Le code ne change pas : c'est l'identifiant de l'œuvre, déjà sur les fichiers et le Drive."""
+    with db.tx() as c:
+        o = _oeuvre(c, oid)
+        if o["etat"] != "validee":
+            raise HTTPException(409, "Cette œuvre n'est pas encore enregistrée")
+        c.execute("""UPDATE oeuvres SET titre=?, serie_id=?, annee=?, mois=?, vers=?, techniques=? WHERE id=?""",
+                  ((f.titre or "").strip() or None, f.serie_id, f.annee, f.mois, int(f.vers),
+                   json.dumps(f.techniques), oid))
+        o = _oeuvre(c, oid)
+        noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}
+    fiche = dict(o, techniques_noms=[noms[t] for t in o["techniques"] if t in noms])
+    d = metadonnees.description(fiche)
+    arch = config.ARCHIVE_DIR / o["code"]
+    from PIL import Image
+    n = len([p for p in o["parties"] if p["etat"] == "pret"])
+    for jpg in [arch / f"{o['code']}.jpg", *sorted((arch / "parties").glob("*.jpg"))]:
+        if not jpg.exists():
+            continue
+        partie = ""
+        if jpg.parent.name == "parties":
+            num = jpg.stem.rsplit("-p", 1)[-1]
+            partie = f"partie {num} sur {n}"
+        with Image.open(jpg) as im:
+            dpi = int(round(im.info.get("dpi", (config.SCAN_DPI,))[0]))
+        metadonnees.reecrire_jpeg(jpg, metadonnees.exif(d, dpi, partie).tobytes(),
+                                  metadonnees.xmp(d, dpi, partie))
+        # versions web : refaites depuis l'original (elles en dérivent)
+        base = jpg.stem
+        tailles = (2000, 800, imaging.VIGNETTE_PX) if jpg.parent == arch else (800, imaging.VIGNETTE_PX)
+        with Image.open(jpg) as im:
+            im.load()
+            for t in tailles:
+                v = im.copy(); v.thumbnail((t, t))
+                for dossier in (config.WEB_DIR, arch / "web"):
+                    dest = dossier / f"{base}-{t}.webp"
+                    tmp = dest.with_suffix(".tmp.webp")
+                    v.convert("RGB").save(tmp, "WEBP", quality=82, icc_profile=imaging._SRGB,
+                                          exif=metadonnees.exif(d, dpi, partie).tobytes(),
+                                          xmp=metadonnees.xmp(d, dpi, partie))
+                    tmp.replace(dest)
+    ancienne = json.loads((arch / "fiche.json").read_text()) if (arch / "fiche.json").exists() else {}
+    (arch / "fiche.json").write_text(json.dumps(dict(ancienne, **fiche, metadonnees=d), ensure_ascii=False,
+                                                indent=1, default=str))
+    return o
 
 
 # ---------- fichiers ----------

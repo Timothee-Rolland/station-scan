@@ -31,9 +31,31 @@
       <button class="btn principal" id="btn-reprendre">Reprendre l'œuvre en cours</button>
     </div>
     <button class="btn principal geant" id="btn-nouvelle">＋ Nouvelle œuvre</button>
-    <h2>Dernières œuvres enregistrées</h2>
+    <div class="titre-ligne">
+      <h2>Dernières œuvres enregistrées</h2>
+      <button class="btn lien" id="btn-tout-voir">Tout voir · chercher</button>
+    </div>
     <div id="catalogue" class="grille"></div>
     <p id="catalogue-vide" class="discret" hidden>Aucune œuvre pour l'instant.</p>
+  </section>
+
+  <!-- CATALOGUE -->
+  <section id="ecran-catalogue" class="ecran" hidden>
+    <input id="champ-recherche" type="search" placeholder="Chercher : titre, série, année, code…" autocomplete="off">
+    <p id="recherche-compte" class="discret"></p>
+    <div id="catalogue-complet" class="grille"></div>
+  </section>
+
+  <!-- UNE ŒUVRE ENREGISTRÉE -->
+  <section id="ecran-oeuvre" class="ecran" hidden>
+    <div class="verif">
+      <figure class="image-entiere"><img id="oeuvre-image" alt=""><figcaption>Touchez l'image pour l'agrandir</figcaption></figure>
+      <div>
+        <p class="code" id="oeuvre-code"></p>
+        <dl class="fiche-lue" id="oeuvre-fiche"></dl>
+        <button class="btn" id="btn-corriger">✎ Corriger la fiche</button>
+      </div>
+    </div>
   </section>
 
   <!-- FICHE -->
@@ -57,7 +79,7 @@
       <button class="btn lien" id="btn-ajout-technique">＋ Ajouter une technique</button>
     </div>
 
-    <div class="bloc">
+    <div class="bloc" id="bloc-format">
       <h2>Format</h2>
       <div id="choix-formats" class="formats"></div>
     </div>

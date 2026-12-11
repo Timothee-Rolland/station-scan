@@ -56,7 +56,7 @@ img { max-width: 100%; display: block; }
 .formats .puce { border-radius: var(--rayon); min-height: 72px; display: flex; flex-direction: column; justify-content: center; text-align: left; padding: 8px 14px; }
 .formats .puce small { font-size: 15px; opacity: .8; }
 
-input[type=text], input[type=number], select {
+input[type=text], input[type=number], input[type=search], select {
   width: 100%; min-height: var(--tactile); font: inherit; font-size: 19px; /* ≥16px : pas de zoom auto sur iPhone */
   padding: 0 14px; border-radius: var(--rayon); border: 2px solid var(--bord); background: #fff; color: var(--texte);
 }
@@ -189,3 +189,11 @@ input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer
 .cad-redresser .ligne { align-items: center; }
 .cad-redresser input[type=range] { flex: 1; height: 44px; accent-color: var(--accent); }
 .btn.petit { width: 52px; flex: 0 0 52px; padding: 0; font-size: 24px; }
+
+.titre-ligne { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.grille .item { cursor: pointer; }
+#champ-recherche { margin-top: 16px; -webkit-appearance: none; appearance: none; }
+.fiche-lue { margin: 0 0 16px; }
+.fiche-lue dt { color: var(--discret); font-size: 15px; margin-top: 10px; }
+.fiche-lue dd { margin: 2px 0 0; font-weight: 600; }
+#ecran-oeuvre .code { text-align: left; margin-top: 16px; }

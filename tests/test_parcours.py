@@ -209,3 +209,29 @@ def test_abreviations_de_series(client):
     abrevs = [client.post("/api/series", json={"nom": n}).json()["abrev"] for n in noms]
     assert abrevs[0] == "INC" and abrevs[1] == "VIV" and abrevs[3] == "LPM" and abrevs[4] == "ETE"
     assert len(set(abrevs)) == len(abrevs)
+
+
+def test_correction_apres_validation(client, tmp_path):
+    from PIL import Image
+    o = client.post("/api/oeuvres", json={"format": "a3", "titre": "Premier titre", "annee": 2020}).json()
+    client.post(f"/api/oeuvres/{o['id']}/scanner"); attendre(client, o["id"])
+    v = client.post(f"/api/oeuvres/{o['id']}/valider").json()
+    original = tmp_path / "archives" / v["code"] / f"{v['code']}.jpg"
+    avant = original.read_bytes()
+    with Image.open(original) as im:
+        pixels_avant = im.tobytes()
+    s = client.post("/api/series", json={"nom": "Marées"}).json()
+    r = client.put(f"/api/oeuvres/{o['id']}/fiche", json={"titre": "Bon titre", "serie_id": s["id"], "annee": 2021})
+    assert r.status_code == 200 and r.json()["code"] == v["code"]          # le code ne bouge pas
+    with Image.open(original) as im:
+        assert im.tobytes() == pixels_avant                                  # image intacte
+        brut = im.info["xmp"]; brut = brut.decode() if isinstance(brut, bytes) else brut
+        assert "Bon titre" in brut and "Marées" in brut and "Premier titre" not in brut
+        assert im.info.get("icc_profile")
+    assert original.read_bytes() != avant
+    with Image.open(tmp_path / "web" / f"{v['code']}-800.webp") as w:
+        x = w.info["xmp"]; x = x.decode() if isinstance(x, bytes) else x
+        assert "Bon titre" in x
+    assert [o["code"] for o in client.get("/api/catalogue?q=bon").json()] == [v["code"]]
+    assert client.get("/api/catalogue?q=marees").json()[0]["code"] == v["code"]   # sans accent
+    assert client.get("/api/catalogue?q=2021").json()[0]["code"] == v["code"]

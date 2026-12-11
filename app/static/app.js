@@ -35,23 +35,68 @@
   }
 
   // ---------- navigation ----------
-  var TITRES = { accueil: "Atelier", fiche: "Nouvelle œuvre", scan: "Scanner", verif: "Vérifier le scan", cadrage: "Ajuster le cadrage", fin: "C'est enregistré" };
+  var correction = null;   // œuvre enregistrée dont on corrige la fiche
+  var TITRES = { catalogue: "Toutes les œuvres", oeuvre: "Œuvre", accueil: "Atelier", fiche: "Nouvelle œuvre", scan: "Scanner", verif: "Vérifier le scan", cadrage: "Ajuster le cadrage", fin: "C'est enregistré" };
   function afficher(nom, sansHistorique) {
-    ["accueil","fiche","scan","verif","cadrage","fin"].forEach(function (n) { $("ecran-" + n).hidden = n !== nom; });
-    $("titre-ecran").textContent = TITRES[nom];
+    ["accueil","catalogue","oeuvre","fiche","scan","verif","cadrage","fin"].forEach(function (n) { $("ecran-" + n).hidden = n !== nom; });
+    $("titre-ecran").textContent = nom === "fiche" && correction ? "Corriger la fiche" : TITRES[nom];
     if (!sansHistorique) historique.push(nom);
-    $("btn-retour").style.visibility = (nom === "fiche" || nom === "scan") ? "visible" : "hidden";
+    $("btn-retour").style.visibility = ["fiche", "scan", "catalogue", "oeuvre"].indexOf(nom) >= 0 ? "visible" : "hidden";
     window.scrollTo(0, 0);
     if (nom === "accueil") { historique = ["accueil"]; chargerAccueil(); }
   }
   $("btn-retour").onclick = function () {
     var actuel = historique[historique.length - 1];
     if (actuel === "scan") { afficher("fiche"); return; }
+    if (actuel === "fiche" && correction) { historique.pop(); afficher(historique.pop() || "accueil"); return; }
+    if (actuel === "oeuvre" && historique[historique.length - 2] === "catalogue") { historique.pop(); historique.pop(); afficher("catalogue"); return; }
     afficher("accueil");
   };
 
   // ---------- accueil ----------
+  function vignette(o) {
+    var d = document.createElement("div"); d.className = "item";
+    d.innerHTML = '<img loading="lazy" alt="">' + "<p><b></b><br><span class='discret'></span></p>";
+    d.querySelector("img").src = o.vignette;
+    d.querySelector("b").textContent = o.code;
+    d.querySelector("span").textContent = o.titre || o.serie || "Sans titre";
+    d.onclick = function () { montrerOeuvre(o); };
+    return d;
+  }
+  function montrerOeuvre(o) {
+    afficher("oeuvre");
+    $("oeuvre-image").src = o.image;
+    $("oeuvre-image").onclick = function () { Visionneuse.ouvrir(o.image, null); };
+    $("oeuvre-code").textContent = o.code;
+    var date = o.annee ? ((o.vers ? "vers " : "") + (o.mois ? MOIS[o.mois - 1] + " " : "") + o.annee) : "—";
+    var lignes = [["Titre", o.titre || "Sans titre"], ["Série", o.serie || "—"],
+                  ["Techniques", (o.techniques_noms || []).join(", ") || "—"], ["Date de réalisation", date],
+                  ["Dimensions", o.largeur_cm ? (o.largeur_cm.toFixed(1) + " × " + o.hauteur_cm.toFixed(1) + " cm").replace(/\./g, ",") : "—"],
+                  ["Enregistrée le", (o.validee_le || "").slice(0, 10).split("-").reverse().join("/")]];
+    var dl = $("oeuvre-fiche"); dl.innerHTML = "";
+    lignes.forEach(function (l) {
+      var dt = document.createElement("dt"), dd = document.createElement("dd");
+      dt.textContent = l[0]; dd.textContent = l[1]; dl.appendChild(dt); dl.appendChild(dd);
+    });
+    $("btn-corriger").onclick = function () {
+      correction = o; fiche = nouvelleFiche(o); fiche.titre = o.titre || "";
+      $("mode-serie").hidden = true; dessinerFiche(); afficher("fiche");
+    };
+  }
+  var minuteurRecherche = null;
+  function chercher() {
+    var q = $("champ-recherche").value;
+    api("GET", "/api/catalogue?limite=300&q=" + encodeURIComponent(q)).then(function (liste) {
+      var c = $("catalogue-complet"); c.innerHTML = "";
+      liste.forEach(function (o) { c.appendChild(vignette(o)); });
+      $("recherche-compte").textContent = liste.length ? liste.length + " œuvre" + (liste.length > 1 ? "s" : "") : "Aucune œuvre trouvée";
+    }).catch(function () {});
+  }
+  $("champ-recherche").oninput = function () { clearTimeout(minuteurRecherche); minuteurRecherche = setTimeout(chercher, 250); };
+  $("btn-tout-voir").onclick = function () { afficher("catalogue"); chercher(); };
+
   function chargerAccueil() {
+    correction = null;
     api("GET", "/api/en-cours").then(function (o) {
       $("reprise").hidden = !o;
       if (o) { oeuvre = o; $("reprise-resume").textContent = resumeTexte(o); }
@@ -59,17 +104,10 @@
     api("GET", "/api/catalogue").then(function (liste) {
       var c = $("catalogue"); c.innerHTML = "";
       $("catalogue-vide").hidden = liste.length > 0;
-      liste.forEach(function (o) {
-        var d = document.createElement("div"); d.className = "item";
-        d.innerHTML = '<img loading="lazy" alt="">' + "<p><b></b><br><span class='discret'></span></p>";
-        d.querySelector("img").src = o.vignette;
-        d.querySelector("b").textContent = o.code;
-        d.querySelector("span").textContent = o.titre || o.serie || "Sans titre";
-        c.appendChild(d);
-      });
+      liste.slice(0, 12).forEach(function (o) { c.appendChild(vignette(o)); });
     }).catch(function () {});
   }
-  $("btn-nouvelle").onclick = function () { oeuvre = null; $("mode-serie").hidden = true; fiche = nouvelleFiche(); dessinerFiche(); afficher("fiche"); };
+  $("btn-nouvelle").onclick = function () { correction = null; oeuvre = null; $("mode-serie").hidden = true; fiche = nouvelleFiche(); dessinerFiche(); afficher("fiche"); };
   $("btn-reprendre").onclick = function () { fiche = nouvelleFiche(oeuvre); fiche.titre = oeuvre.titre || ""; ouvrirOeuvre(oeuvre); };
 
   // ---------- fiche ----------
@@ -102,8 +140,9 @@
     $("champ-annee").value = fiche.annee || "";
     $("champ-mois").value = fiche.mois || "";
     $("btn-vers").setAttribute("aria-pressed", fiche.vers ? "true" : "false");
-    $("btn-pret").disabled = !fiche.format;
-    $("btn-pret").textContent = fiche.format ? "Prête à scanner" : "Choisissez un format";
+    $("bloc-format").hidden = !!correction;
+    $("btn-pret").disabled = !correction && !fiche.format;
+    $("btn-pret").textContent = correction ? "Enregistrer les corrections" : (fiche.format ? "Prête à scanner" : "Choisissez un format");
   }
   function choisirSerie(s) {
     fiche.serie_id = s.id;
@@ -149,6 +188,15 @@
   };
 
   $("btn-pret").onclick = function () {
+    if (correction) {
+      var b = this; b.disabled = true; b.textContent = "Enregistrement…";
+      api("PUT", "/api/oeuvres/" + correction.id + "/fiche", { titre: fiche.titre, serie_id: fiche.serie_id,
+          annee: fiche.annee, mois: fiche.mois, vers: fiche.vers, techniques: fiche.techniques })
+        .then(function () { return api("GET", "/api/catalogue?limite=1&q=" + encodeURIComponent(correction.code)); })
+        .then(function (l) { var code = correction.code; var o = l.filter(function (x) { return x.code === code; })[0] || l[0]; correction = null; historique.pop(); historique.pop(); montrerOeuvre(o); })
+        .catch(alerte).then(function () { b.disabled = false; dessinerFiche(); });
+      return;
+    }
     var corps = { titre: fiche.titre, serie_id: fiche.serie_id, format: fiche.format, annee: fiche.annee,
                   mois: fiche.mois, vers: fiche.vers, techniques: fiche.techniques };
     var p = oeuvre && (oeuvre.etat === "attente" || oeuvre.etat === "verification")
