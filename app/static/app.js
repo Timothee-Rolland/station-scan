@@ -297,7 +297,7 @@
     if (multi) {
       douteuses.forEach(function (n) {
         ajouterControle(ul, false, "Raccord incertain entre les parties " + n + " et " + (n + 1) +
-          " : elles sont posées côte à côte. Vérifiez le chevauchement ou refaites la partie " + (n + 1) + ".");
+          " (pas assez de dessin dans la zone commune) : la jointure est estimée, vérifiez-la en zoomant.");
       });
       if (!ul.children.length) ajouterControle(ul, true, "Les " + parties.length + " parties sont bien raccordées");
       // dimensions de l'image assemblée, à l'échelle de la première partie
@@ -306,7 +306,7 @@
       var L = 0, Hm = 0;
       o.assemblage.largeurs_apercu.forEach(function (w, i) {
         var h = o.assemblage.hauteurs_apercu[i];
-        var rec = i > 0 && js[i - 1].score >= 0.6 ? js[i - 1].recouvrement : 0;
+        var rec = i > 0 ? o.assemblage.recouvrements[i - 1] : 0;
         if (sensBas) { L += h - rec; Hm = Math.max(Hm, w); } else { L += w - rec; Hm = Math.max(Hm, h); }
       });
       larg = sensBas ? Hm * ech : L * ech; haut = sensBas ? L * ech : Hm * ech;

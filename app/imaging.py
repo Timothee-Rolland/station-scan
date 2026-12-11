@@ -142,41 +142,98 @@ def _angle_rectangle(env: np.ndarray) -> float:
     return meilleur
 
 
-def detecter(img: Image.Image) -> dict:
-    """Cadrage automatique : œuvre détectée sur le fond du capot, redressée si elle est penchée."""
-    petit = img.convert("RGB")
-    petit.thumbnail((ANALYSE_PX, ANALYSE_PX))
-    fond = couleur_fond(petit)
-    a = np.asarray(petit, dtype=np.int16)
-    ecart = np.abs(a - np.array(fond, dtype=np.int16)).max(axis=2)
-    seuil = 22 if np.mean(fond) > 120 else 35
-    m = Image.fromarray(((ecart > seuil) * 255).astype(np.uint8))
+def _masque_propre(brut: np.ndarray) -> np.ndarray:
+    m = Image.fromarray((brut * 255).astype(np.uint8))
     m = m.filter(ImageFilter.MedianFilter(5)).filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.MinFilter(5))
     masque = np.asarray(m) > 0
-    # bord du scan (bande sombre de la vitre) : ignoré
-    b = max(2, min(masque.shape) // 150)
+    b = max(2, min(masque.shape) // 150)   # bord du scan (bande sombre de la vitre) : ignoré
     masque[:b] = masque[-b:] = False
     masque[:, :b] = masque[:, -b:] = False
-    if masque.sum() < 50:
-        return cadrage_vide()
-    masque = _plus_grandes_zones(masque)
+    return masque
 
-    ys, xs = np.nonzero(masque)
-    angle = 0.0
-    env = _enveloppe(np.stack([xs, ys], axis=1)[:: max(1, len(xs) // 20000)])
-    if len(env) >= 3:
-        a_img = _angle_rectangle(env)            # angle à l'écran (y vers le bas)
-        if 0.25 <= abs(a_img) <= ANGLE_MAX:
-            angle = round(a_img, 2)               # rotate() positif = inverse des aiguilles = corrige a_img
+
+def _rectangularite(env: np.ndarray, angle: float) -> float:
+    """Aire de l'enveloppe / aire du rectangle qui la contient (1 = rectangle parfait)."""
+    if len(env) < 3:
+        return 0.0
+    x, y = env[:, 0], env[:, 1]
+    aire_env = 0.5 * abs(np.dot(x, np.roll(y, 1)) - np.dot(y, np.roll(x, 1)))
+    a = math.radians(angle)
+    xs = x * math.cos(a) - y * math.sin(a)
+    ys = x * math.sin(a) + y * math.cos(a)
+    aire_rect = (xs.max() - xs.min()) * (ys.max() - ys.min())
+    return float(aire_env / aire_rect) if aire_rect else 0.0
+
+
+def detecter(img: Image.Image) -> dict:
+    """Cadrage automatique : l'œuvre (ou sa feuille) sur le fond du capot, redressée si elle est penchée.
+
+    Deux passes : d'abord le bord de la feuille, même à peine plus claire ou plus sombre que le
+    capot (seuil calé sur le bruit du fond) ; à défaut, les zones nettement colorées (encre,
+    peinture). Le cadrage porte une clé « doute » quand le résultat n'est pas sûr."""
+    petit = img.convert("RGB")
+    petit.thumbnail((ANALYSE_PX, ANALYSE_PX))
+    lisse = petit.filter(ImageFilter.GaussianBlur(1.5))
+    a = np.asarray(lisse, dtype=np.int16)
+
+    # Couleur et bruit du capot, mesurés sur les côtés les plus calmes : l'œuvre est souvent
+    # calée dans un coin et touche presque deux côtés.
+    e, b = max(2, min(a.shape[:2]) // 100), max(3, min(a.shape[:2]) // 50)
+    cotes = [a[e:e + b, e:-e], a[-e - b:-e, e:-e], a[e:-e, e:e + b], a[e:-e, -e - b:-e]]
+    mesures = []
+    for c in cotes:
+        px = c.reshape(-1, 3)
+        med = np.median(px, axis=0)
+        mesures.append((float(np.percentile(np.abs(px - med).max(axis=1), 99)), med))
+    mesures.sort(key=lambda m: m[0])
+    fond = np.mean([m[1] for m in mesures[:2]], axis=0)
+    ecart = np.abs(a - fond.astype(np.int16)).max(axis=2)
+    seuil_bas = max(3.0, mesures[1][0] + 1.5)
+    seuil_haut = 22 if float(np.mean(fond)) > 120 else 35
+    total = ecart.size
+
+    candidats = []
+    for nom, seuil in (("feuille", seuil_bas), ("encre", seuil_haut)):
+        masque = _masque_propre(ecart > seuil)
+        if masque.sum() < 50:
+            continue
+        masque = _plus_grandes_zones(masque)
+        ys, xs = np.nonzero(masque)
+        env = _enveloppe(np.stack([xs, ys], axis=1)[:: max(1, len(xs) // 20000)])
+        if len(env) < 3:
+            continue
+        a_img = _angle_rectangle(env)
+        rect = _rectangularite(env, -a_img)
+        candidats.append((nom, masque, a_img, rect))
+    if not candidats:
+        return dict(cadrage_vide(), doute="Œuvre non trouvée sur le scan : ajustez le cadrage.")
+
+    # la feuille l'emporte si elle forme un rectangle net qui contient l'encre
+    nom, masque, a_img, rect = candidats[0]
+    if nom == "feuille" and (rect < 0.85 or masque.sum() > 0.97 * total) and len(candidats) > 1:
+        nom, masque, a_img, rect = candidats[1]
+    doute = None
+    if nom == "encre":
+        doute = ("Bord de la feuille non trouvé, le cadrage suit le dessin : vérifiez-le. "
+                 "Une feuille noire posée sur l'œuvre évite ce problème.")
+    elif rect < 0.9:
+        doute = "Forme de l'œuvre inhabituelle : vérifiez le cadrage."
+
+    angle = round(a_img, 2) if 0.25 <= abs(a_img) <= ANGLE_MAX else 0.0
     mm = Image.fromarray((masque * 255).astype(np.uint8))
+    if nom == "feuille":
+        mm = mm.filter(ImageFilter.MinFilter(3))   # le flou a élargi le bord d'environ 1 px
     if angle:
         mm = mm.rotate(angle, resample=Image.Resampling.NEAREST, expand=True)
     bb = mm.getbbox()
     if not bb:
-        return cadrage_vide()
+        return dict(cadrage_vide(), doute="Œuvre non trouvée sur le scan : ajustez le cadrage.")
     W, H = mm.size
-    return {"quarts": 0, "angle": angle,
-            "boite": [round(bb[0] / W, 5), round(bb[1] / H, 5), round(bb[2] / W, 5), round(bb[3] / H, 5)]}
+    res = {"quarts": 0, "angle": angle,
+           "boite": [round(bb[0] / W, 5), round(bb[1] / H, 5), round(bb[2] / W, 5), round(bb[3] / H, 5)]}
+    if doute:
+        res["doute"] = doute
+    return res
 
 
 # ---------- contrôles ----------
@@ -204,6 +261,8 @@ def analyser(recadre: Image.Image, cadrage: dict) -> Analyse:
                   "texte": "Rien de coupé" if touche < 2
                   else "L'œuvre touche les bords : elle est peut-être coupée"},
     }
+    if cadrage.get("doute"):
+        controles["cadrage"] = {"ok": False, "valeur": 0, "texte": cadrage["doute"]}
     if cadrage.get("angle"):
         controles["redresse"] = {"ok": True, "valeur": cadrage["angle"],
                                  "texte": f"Redressée de {abs(cadrage['angle']):.1f}°".replace(".", ",")}
@@ -249,6 +308,14 @@ def preparer_verification(source: Path, dossier: Path, base: str,
     return a, cadrage, p_apercu, p_detail, p_entier
 
 
+def _profil_srgb() -> bytes:
+    from PIL import ImageCms
+    return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
+
+_SRGB = _profil_srgb()   # profil couleur inscrit dans chaque fichier : couleurs lues pareil partout
+
+
 def recadrer(source: Path, cadrage: dict) -> Image.Image:
     return appliquer(_ouvrir(source), cadrage)
 
@@ -257,7 +324,7 @@ def enregistrer(img: Image.Image, dpi: int, p_original: Path, p_web_dir: Path, b
                 tailles=(2000, 800, VIGNETTE_PX), exif=None, xmp: bytes = b"") -> None:
     """Original en haute qualité + versions web WebP, avec les métadonnées de l'œuvre
     (EXIF + XMP) dans chaque fichier."""
-    meta = {}
+    meta = {"icc_profile": _SRGB}
     if exif is not None:
         meta["exif"] = exif.tobytes()
     if xmp:

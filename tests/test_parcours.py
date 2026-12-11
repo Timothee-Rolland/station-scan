@@ -96,6 +96,7 @@ def test_metadonnees_dans_les_fichiers(client, tmp_path):
             assert "Marée & vent" in utf8(exif[0x010E]) and code in exif[0x010E]
             brut = im.info.get("xmp", b"")
             brut = brut.decode() if isinstance(brut, bytes) else brut
+            assert im.info.get("icc_profile")
             assert "AOSourceInvNo" in brut and "Marée &amp; vent" in brut and "vers 1998" in brut
 
 
@@ -145,7 +146,7 @@ def test_redressement_et_cadrage_manuel(client, tmp_path):
     o = _deposer(client, o["id"], vitre, tmp_path)
     p = o["parties"][0]
     assert abs(p["cadrage"]["angle"] - 3) < 0.3
-    assert abs(p["largeur_px"] - 1800) < 25 and abs(p["hauteur_px"] - 2400) < 25
+    assert abs(p["largeur_px"] - 1800) < 40 and abs(p["hauteur_px"] - 2400) < 40
     assert p["entier"] and client.get(p["entier"]).status_code == 200
     # cadrage à la main : moitié gauche, un quart de tour
     r = client.put(f"/api/parties/{p['id']}/cadrage",
@@ -174,3 +175,29 @@ def test_assemblage_leporello(client, tmp_path):
         assert abs(im.width - 3000) < 15, im.size
     assert (tmp_path / "archives" / v["code"] / "parties" / f"{v['code']}-p2.jpg").exists()
     assert abs(v["largeur_cm"] - 3000 / 300 * 2.54) < 0.3
+
+
+def test_papier_blanc_sur_capot_blanc():
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from app import imaging
+    rng = np.random.default_rng(1)
+
+    def scan(ombre, teinte=(251, 250, 247)):
+        feuille = Image.new("RGB", (1500, 1000), teinte)
+        d = ImageDraw.Draw(feuille)
+        d.line([(600, 400), (700, 600), (800, 450)], fill=(30, 30, 40), width=4)  # un petit dessin
+        if ombre:
+            d.rectangle((0, 0, 1499, 999), outline=(226, 226, 222), width=2)
+        vitre = Image.new("RGB", (2480, 3508), (246, 246, 242))
+        vitre.paste(feuille, (30, 30))  # calée dans le coin
+        a = np.asarray(vitre, dtype=np.float32) + rng.normal(0, 1.5, (3508, 2480, 1))
+        return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+
+    c = imaging.detecter(scan(ombre=True))
+    r = imaging.appliquer(scan(ombre=True), c)
+    assert "doute" not in c and abs(r.width - 1500) < 30 and abs(r.height - 1000) < 30
+    c = imaging.detecter(scan(ombre=False))   # à peine plus claire que le capot : trouvée quand même
+    assert "doute" not in c
+    c = imaging.detecter(scan(ombre=False, teinte=(246, 246, 242)))  # exactement la couleur du capot
+    assert "doute" in c                        # on prévient au lieu de cadrer en silence

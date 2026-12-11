@@ -363,6 +363,7 @@ def _calculer_assemblage(oid: int) -> dict:
     imaging._jpeg(image, chemin, 82)
     asm = {"jointures": [vars(j) for j in js], "fiable": all(j.fiable for j in js),
            "douteuses": [i + 1 for i, j in enumerate(js) if not j.fiable],
+           "recouvrements": assemblage.recouvrements_retenus(js),
            "largeurs_apercu": [a.width for a in apercus], "hauteurs_apercu": [a.height for a in apercus],
            "apercu": str(chemin)}
     with db.tx() as c:
