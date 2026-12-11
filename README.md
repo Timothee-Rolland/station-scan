@@ -31,8 +31,10 @@ Tests : `.venv/bin/pip install pytest httpx && .venv/bin/python -m pytest -q`
 | Vérifier | Image entière, détail à 100 %, contrôles (coupée, floue, sombre), dimensions en cm |
 | Plusieurs scans | Leporellos et grands formats : parties en vignettes, refaire une partie, « c'était la dernière » |
 
-À la validation, l'œuvre reçoit son code (provisoire : lettre de technique + année + numéro, ex. `A24-017`),
-l'original recadré part dans `archives/<code>/` (JPEG qualité 95, dpi inscrit) avec `fiche.json`,
+À la validation, l'œuvre reçoit son code interne, attribué une fois pour toutes : technique (lettre),
+série (3 lettres, absente sans série), année, numéro — ex. `A-VIV-24-017`. Le site garde ses propres
+numéros (`CRH-…`) et fait foi : on peut scanner plus que ce qui sera publié.
+L'original recadré part dans `archives/<code>/` (JPEG qualité 95, dpi inscrit) avec `fiche.json`,
 et trois tailles WebP partent dans `web/` pour le site. Rien n'est effacé : les scans refaits ou
 annulés vont dans `corbeille/`.
 
@@ -70,6 +72,18 @@ Le nom de l'artiste se règle par `STATION_ARTISTE`.
 - SQLite en mode WAL + écritures atomiques (fichier temporaire puis renommage).
 - Au redémarrage, un scan interrompu est signalé et l'appli propose de le refaire.
 - L'interface affiche « Le poste redémarre, un instant… » tant que le Pi ne répond pas.
+
+## Vers le Drive commun
+
+Chaque œuvre validée a son dossier `archives/<code>/` : original, parties, `web/` et `fiche.json`.
+Toutes les 10 minutes, `envoi-drive.sh` le copie vers le Drive commun (rien n'est jamais effacé
+côté Drive) ; la mise en ligne sur le site se fait ensuite à la main.
+
+## Alertes
+
+`battement.sh` envoie un signal de vie à healthchecks.io toutes les 5 minutes (et un échec si
+l'appli ne répond pas ou si le disque est plein à 90 %) ; la sauvegarde signale aussi sa réussite.
+healthchecks.io prévient Timothée par e-mail.
 
 ## Installation sur le Pi
 

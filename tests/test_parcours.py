@@ -37,9 +37,9 @@ def test_parcours_simple(client):
     assert p["etat"] == "pret" and set(p["controles"]) == {"nettete", "lumiere", "bords"}
     assert client.get(p["apercu"]).status_code == 200
     v = client.post(f"/api/oeuvres/{o['id']}/valider").json()
-    assert v["code"] == "A24-001" and v["largeur_cm"] > 5
-    assert client.get("/api/catalogue").json()[0]["code"] == "A24-001"
-    assert client.get(f"/media/web/A24-001-480.webp").status_code == 200
+    assert v["code"] == "A-VIV-24-001" and v["largeur_cm"] > 5
+    assert client.get("/api/catalogue").json()[0]["code"] == "A-VIV-24-001"
+    assert client.get(f"/media/web/A-VIV-24-001-480.webp").status_code == 200
     # La série retient les techniques pour la suivante
     serie = client.get("/api/referentiel").json()["series"][0]
     assert serie["techniques"] == [acry["id"]]
@@ -54,7 +54,7 @@ def test_leporello_et_refaire(client):
     o = attendre(client, o["id"])
     assert [p["numero"] for p in o["parties"]] == [1, 2, 3]
     v = client.post(f"/api/oeuvres/{o['id']}/valider").json()
-    assert v["code"] == "XXX-001"
+    assert v["code"] == "X-XX-001"
 
 
 def test_reprise_et_annulation(client):
@@ -174,6 +174,7 @@ def test_assemblage_leporello(client, tmp_path):
     with Image.open(tmp_path / "archives" / v["code"] / f"{v['code']}.jpg") as im:
         assert abs(im.width - 3000) < 15, im.size
     assert (tmp_path / "archives" / v["code"] / "parties" / f"{v['code']}-p2.jpg").exists()
+    assert (tmp_path / "archives" / v["code"] / "web" / f"{v['code']}-800.webp").exists()
     assert abs(v["largeur_cm"] - 3000 / 300 * 2.54) < 0.3
 
 
@@ -201,3 +202,10 @@ def test_papier_blanc_sur_capot_blanc():
     assert "doute" not in c
     c = imaging.detecter(scan(ombre=False, teinte=(246, 246, 242)))  # exactement la couleur du capot
     assert "doute" in c                        # on prévient au lieu de cadrer en silence
+
+
+def test_abreviations_de_series(client):
+    noms = ["In comune", "Vives", "Vivaces", "Les petites mains", "Été"]
+    abrevs = [client.post("/api/series", json={"nom": n}).json()["abrev"] for n in noms]
+    assert abrevs[0] == "INC" and abrevs[1] == "VIV" and abrevs[3] == "LPM" and abrevs[4] == "ETE"
+    assert len(set(abrevs)) == len(abrevs)

@@ -82,11 +82,22 @@ def _nouveau_code(c, oeuvre: dict) -> str:
         if t:
             lettre = t["lettre"]
     annee = f"{oeuvre['annee'] % 100:02d}" if oeuvre["annee"] else "XX"
-    prefixe = config.CODE_PATTERN.split("{numero")[0].format(lettre=lettre, annee=annee)
+    serie = ""
+    if oeuvre.get("serie_id"):
+        r = c.execute("SELECT abrev FROM series WHERE id=?", (oeuvre["serie_id"],)).fetchone()
+        serie = (r["abrev"] or "") if r else ""
+
+    def former(n: int) -> str:
+        code = config.CODE_PATTERN.format(lettre=lettre, serie=serie, annee=annee, numero=n)
+        while "--" in code:   # pas de série : on retire le segment vide
+            code = code.replace("--", "-")
+        return code.strip("-")
+
+    prefixe = former(0)[: -len(f"{0:03d}")]
     n = c.execute("SELECT COUNT(*) FROM oeuvres WHERE code LIKE ?", (prefixe + "%",)).fetchone()[0]
     while True:
         n += 1
-        code = config.CODE_PATTERN.format(lettre=lettre, annee=annee, numero=n)
+        code = former(n)
         if not c.execute("SELECT 1 FROM oeuvres WHERE code=?", (code,)).fetchone():
             return code
 
@@ -223,8 +234,8 @@ def ajouter_serie(s: NouvelleSerie):
             src = c.execute("SELECT * FROM series WHERE id=?", (s.depuis_id,)).fetchone()
             if src:
                 fmt, annee, techs = src["format"], src["annee"], src["techniques"]
-        cur = c.execute("INSERT INTO series (nom, format, annee, techniques) VALUES (?,?,?,?)",
-                        (nom, fmt, annee, techs))
+        cur = c.execute("INSERT INTO series (nom, format, annee, techniques, abrev) VALUES (?,?,?,?,?)",
+                        (nom, fmt, annee, techs, db.abreviation(c, nom)))
         r = c.execute("SELECT * FROM series WHERE id=?", (cur.lastrowid,)).fetchone()
         return dict(r, techniques=json.loads(r["techniques"]))
 
@@ -447,6 +458,10 @@ def valider(oid: int):
             d = metadonnees.description(fiche)
             imaging.enregistrer(tout, dpi, arch / f"{code}.jpg", config.WEB_DIR, code,
                                 exif=metadonnees.exif(d, dpi), xmp=metadonnees.xmp(d, dpi))
+        # versions web aussi dans le dossier de l'œuvre : il part tel quel vers le Drive commun
+        (arch / "web").mkdir(exist_ok=True)
+        for f in config.WEB_DIR.glob(f"{code}-*.webp"):
+            shutil.copy2(f, arch / "web" / f.name)
         (arch / "fiche.json").write_text(json.dumps(dict(fiche, metadonnees=d), ensure_ascii=False, indent=1, default=str))
         c.execute("""UPDATE oeuvres SET code=?, etat='validee', largeur_cm=?, hauteur_cm=?,
                      validee_le=datetime('now','localtime') WHERE id=?""", (code, larg, haut, oid))

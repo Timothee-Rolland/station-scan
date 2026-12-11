@@ -29,8 +29,10 @@ SIMULATION_DELAY = float(_env("STATION_SIM_DELAY", "2"))
 
 ARTISTE = _env("STATION_ARTISTE", "Cécile Rolland-Haas")
 
-# Format du code d'œuvre : lettre de technique + année + numéro, ex. « A24-017 ».
-CODE_PATTERN = _env("STATION_CODE", "{lettre}{annee}-{numero:03d}")
+# Code d'œuvre interne à l'atelier (le site garde ses propres numéros, il fait foi) :
+# technique (lettre) - série (3 lettres, absente si aucune) - année (2 chiffres) - numéro.
+# Ex. « A-VIV-24-017 », ou « E-98-003 » sans série. Attribué une fois pour toutes à la validation.
+CODE_PATTERN = _env("STATION_CODE", "{lettre}-{serie}-{annee}-{numero:03d}")
 
 
 def ensure_dirs() -> None:

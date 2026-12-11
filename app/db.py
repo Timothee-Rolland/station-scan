@@ -61,6 +61,28 @@ TECHNIQUES_DEPART = [
 ]
 
 
+def abreviation(c, nom: str) -> str:
+    """3 lettres pour la série dans le code d'œuvre, uniques : « Vives » → VIV, « In comune » → INC."""
+    import unicodedata
+    propre = unicodedata.normalize("NFKD", nom).encode("ascii", "ignore").decode().upper()
+    mots = ["".join(ch for ch in m if ch.isalnum()) for m in propre.split()]
+    mots = [m for m in mots if m] or ["SER"]
+    lettres = "".join(mots)
+    essais = []
+    if len(mots) >= 3:
+        essais.append("".join(m[0] for m in mots[:3]))
+    if len(mots) == 2:
+        essais.append(mots[0][:2] + mots[1][0])
+    essais.append(lettres[:3])
+    essais += [lettres[0] + a + b for a in lettres[1:] for b in lettres[2:] if a + b]
+    essais += [lettres[:2] + str(i) for i in range(1, 100)]
+    for e in essais:
+        e = e.ljust(3, "X")[:3]
+        if not c.execute("SELECT 1 FROM series WHERE abrev=?", (e,)).fetchone():
+            return e
+    return lettres[:3]
+
+
 def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(config.DB_PATH, timeout=10, check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -87,6 +109,11 @@ def init() -> None:
         cols = {r[1] for r in c.execute("PRAGMA table_info(oeuvres)")}
         if "sens" not in cols:  # ajout de colonnes sur une base existante
             c.execute("ALTER TABLE oeuvres ADD COLUMN sens TEXT NOT NULL DEFAULT 'droite'")
+        cols_s = {r[1] for r in c.execute("PRAGMA table_info(series)")}
+        if "abrev" not in cols_s:
+            c.execute("ALTER TABLE series ADD COLUMN abrev TEXT")
+            for r in c.execute("SELECT id, nom FROM series").fetchall():
+                c.execute("UPDATE series SET abrev=? WHERE id=?", (abreviation(c, r["nom"]), r["id"]))
         if "assemblage" not in cols:
             c.execute("ALTER TABLE oeuvres ADD COLUMN assemblage TEXT")
         if c.execute("SELECT COUNT(*) FROM techniques").fetchone()[0] == 0:

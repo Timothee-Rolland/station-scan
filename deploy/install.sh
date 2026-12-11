@@ -9,7 +9,7 @@ GIT_URL=${GIT_URL:-git@github.com:Timothee-Rolland/station-scan.git}
 
 apt-get update
 apt-get install -y python3-venv python3-dev git samba sane-utils sane-airscan \
-                   restic rclone unattended-upgrades avahi-daemon sqlite3 curl
+                   restic rclone unattended-upgrades avahi-daemon sqlite3 curl libimage-exiftool-perl
 
 id atelier >/dev/null 2>&1 || useradd --system --create-home --groups scanner atelier
 mkdir -p /srv/atelier /opt/station-scan
@@ -58,12 +58,21 @@ dpkg-reconfigure -f noninteractive unattended-upgrades
 # Nom réseau : http://atelier.local
 hostnamectl set-hostname atelier
 
-# Sauvegarde nocturne
+# Sauvegarde nocturne, envoi vers le Drive, signal de vie
 install -m 755 "$DEPOT/deploy/sauvegarde.sh" /usr/local/bin/sauvegarde-atelier
-echo "30 2 * * * root /usr/local/bin/sauvegarde-atelier >> /var/log/sauvegarde-atelier.log 2>&1" > /etc/cron.d/sauvegarde-atelier
+install -m 755 "$DEPOT/deploy/envoi-drive.sh" /usr/local/bin/envoi-drive-atelier
+install -m 755 "$DEPOT/deploy/battement.sh" /usr/local/bin/battement-atelier
+[ -f /etc/sauvegarde-atelier.env ] || install -m 640 -g atelier "$DEPOT/deploy/sauvegarde-atelier.env" /etc/sauvegarde-atelier.env
+cat > /etc/cron.d/atelier <<CRON
+30 2 * * * root /usr/local/bin/sauvegarde-atelier >> /var/log/sauvegarde-atelier.log 2>&1
+*/10 * * * * atelier /usr/local/bin/envoi-drive-atelier >> /tmp/envoi-drive.log 2>&1
+*/5 * * * * atelier /usr/local/bin/battement-atelier
+CRON
+rm -f /etc/cron.d/sauvegarde-atelier
 
 echo
 echo "Reste à faire à la main :"
 echo " - Tailscale : curl -fsSL https://tailscale.com/install.sh | sh && tailscale up --ssh"
-echo " - Sauvegarde : remplir /etc/sauvegarde-atelier.env (voir deploy/sauvegarde.sh)"
+echo " - Remplir /etc/sauvegarde-atelier.env : sauvegarde (disque USB, R2), Drive commun, alertes"
+echo " - Drive : sudo -u atelier rclone config  (remote « drive », jeton obtenu sur le Mac par : rclone authorize drive)"
 echo " - Test imprimante : scanimage -L  (puis STATION_SCANNER=escl dans /etc/station-scan.env)"
