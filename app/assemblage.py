@@ -14,7 +14,8 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 CHEVAUCHEMENT_MAX = 0.6   # fraction de la plus petite largeur
-SCORE_MIN = 0.6           # en dessous, le raccord n'est pas fiable
+SCORE_MIN = 0.75          # en dessous (corrélation seule), le raccord n'est pas fiable
+POINTS_MIN = 30           # points de détail concordants pour qu'un appariement soit sûr
 DY_MAX = 0.05             # décalage vertical maximal entre deux parties (fraction de la hauteur) :
                           # les pages sont posées alignées ; au-delà, c'est un faux raccord sur du blanc
 FOND = (250, 250, 248)
@@ -26,10 +27,12 @@ class Jointure:
     recouvrement: int   # largeur commune, en px de l'image de travail
     dy: int             # décalage vertical de la partie suivante
     score: float        # ressemblance dans la zone commune (0 à 1)
+    points: int = 0     # points de détail concordants (appariement + RANSAC), 0 si non utilisé
+    angle: float = 0.0  # rotation relative mesurée par l'appariement, en degrés (information)
 
     @property
     def fiable(self) -> bool:
-        return self.score >= SCORE_MIN
+        return self.score >= SCORE_MIN or self.points >= POINTS_MIN
 
 
 def _gris(img: Image.Image) -> np.ndarray:
@@ -64,8 +67,14 @@ def _bande(a: np.ndarray, h: int) -> np.ndarray:
 
 def trouver_jointure(gauche: Image.Image, droite: Image.Image) -> Jointure:
     """Décalage de `droite` par rapport à `gauche` (même résolution, posées de gauche à droite).
-    On cherche d'abord un recouvrement jusqu'à 60 % ; si rien de sûr, jusqu'à 75 puis 85 %
-    (chercher large d'emblée dégrade les raccords ordinaires)."""
+
+    1. Appariement de points de détail (SIFT + RANSAC) : retrouve le raccord même avec un grand
+       recouvrement ou peu de matière, tant qu'il y a des détails communs.
+    2. Sinon corrélation de phase, d'abord jusqu'à 60 % de recouvrement, puis 75 et 85 %
+       (chercher large d'emblée dégrade les raccords ordinaires)."""
+    pts = _par_points(gauche, droite)
+    if pts and pts.fiable:
+        return pts
     best = _trouver_jointure(gauche, droite, CHEVAUCHEMENT_MAX)
     for maxi in (0.75, 0.85):
         if best.fiable:
@@ -74,6 +83,53 @@ def trouver_jointure(gauche: Image.Image, droite: Image.Image) -> Jointure:
         if autre.score > best.score:
             best = autre
     return best
+
+
+def _par_points(gauche: Image.Image, droite: Image.Image) -> Jointure | None:
+    """Raccord par appariement de points de détail (OpenCV), None si OpenCV est absent."""
+    try:
+        import cv2
+    except ImportError:
+        return None
+    A, B = np.asarray(gauche.convert("L")), np.asarray(droite.convert("L"))
+    # seulement les zones où le recouvrement peut se trouver : moins de calcul, moins de faux appariements
+    la, lb = int(A.shape[1] * 0.9), int(B.shape[1] * 0.9)
+    za, zb = A[:, A.shape[1] - la:], B[:, :lb]
+    sift = cv2.SIFT_create(nfeatures=4000)
+    ka, da = sift.detectAndCompute(za, None)
+    kb, db = sift.detectAndCompute(zb, None)
+    if da is None or db is None or len(ka) < 8 or len(kb) < 8:
+        return Jointure(0, 0, -1.0)
+    paires = cv2.BFMatcher(cv2.NORM_L2).knnMatch(db, da, k=2)
+    bons = [m for m, n in (p for p in paires if len(p) == 2) if m.distance < 0.75 * n.distance]
+    if len(bons) < 8:
+        return Jointure(0, 0, -1.0)
+    pb = np.float32([kb[m.queryIdx].pt for m in bons])
+    pa = np.float32([ka[m.trainIdx].pt for m in bons]) + [A.shape[1] - la, 0]
+    M, inl = cv2.estimateAffinePartial2D(pb, pa, method=cv2.RANSAC, ransacReprojThreshold=3.0,
+                                         maxIters=4000, confidence=0.995)
+    if M is None:
+        return Jointure(0, 0, -1.0)
+    n = int(inl.sum())
+    echelle = float(np.hypot(M[0, 0], M[1, 0]))
+    angle = float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))
+    tx, ty = float(M[0, 2]), float(M[1, 2])   # position du coin de `droite` dans `gauche`
+    rec, dy = int(round(A.shape[1] - tx)), int(round(ty))
+    plausible = (abs(echelle - 1) < 0.02 and abs(angle) < 3 and 10 <= rec < min(A.shape[1], B.shape[1])
+                 and abs(dy) <= DY_MAX * max(A.shape[0], B.shape[0]))
+    if not plausible:
+        return Jointure(0, 0, -1.0)
+    return Jointure(rec, dy, _score_zone(gauche, droite, rec, dy), n, round(angle, 2))
+
+
+def _score_zone(gauche: Image.Image, droite: Image.Image, rec: int, dy: int) -> float:
+    LA, LB = _lisse(gauche), _lisse(droite)
+    m = max(3, int(min(LA.shape + LB.shape) * 0.015))
+    ya0, yb0 = max(0, dy) + m, max(0, -dy) + m
+    h = min(LA.shape[0] - ya0, LB.shape[0] - yb0) - m
+    if h < 20 or rec <= 3 * m:
+        return 0.0
+    return round(float(_ncc(LA[ya0:ya0 + h, -rec + m:-m], LB[yb0:yb0 + h, m:rec - m])), 3)
 
 
 def _trouver_jointure(gauche: Image.Image, droite: Image.Image, chevauchement_max: float) -> Jointure:
@@ -121,7 +177,7 @@ def positions(tailles: list[tuple[int, int]], jointures: list[Jointure]) -> list
     pos = [(0, 0)]
     for (w, _), j, rec in zip(tailles, jointures, recouvrements_retenus(jointures)):
         x, y = pos[-1]
-        dy = j.dy if j.fiable else 0
+        dy = j.dy if (j.fiable or j.score >= 0.5) else 0
         pos.append((x + w - rec, y + dy))
     y_min = min(y for _, y in pos)
     return [(x, y - y_min) for x, y in pos]
@@ -132,7 +188,9 @@ def recouvrements_retenus(jointures: list[Jointure]) -> list[int]:
     l'artiste les pose en général de la même façon."""
     fiables = [j.recouvrement for j in jointures if j.fiable]
     habituel = int(np.median(fiables)) if fiables else 0
-    return [j.recouvrement if j.fiable else habituel for j in jointures]
+    # un raccord douteux mais avec une vraie ressemblance garde sa propre valeur (souvent le dernier
+    # pli, au recouvrement bien plus grand que les autres)
+    return [j.recouvrement if (j.fiable or j.score >= 0.5) else habituel for j in jointures]
 
 
 def fondu(rec: int, largeur: int) -> tuple[int, int]:
@@ -180,7 +238,7 @@ def assembler(images: list[Image.Image], jointures: list[Jointure], echelles: li
               sens: str = "droite") -> Image.Image:
     """Assemble en pleine définition. `echelles[i]` = taille réelle / taille de l'aperçu de la partie i."""
     imgs = [_vers_horizontal(im, sens) for im in images]
-    js = [Jointure(round(j.recouvrement * echelles[i + 1]), round(j.dy * echelles[i + 1]), j.score)
+    js = [Jointure(round(j.recouvrement * echelles[i + 1]), round(j.dy * echelles[i + 1]), j.score, j.points)
           for i, j in enumerate(jointures)]
     pos = positions([im.size for im in imgs], js)
     out = composer(imgs, pos, recouvrements_retenus(js))
@@ -198,7 +256,7 @@ def assembler_fichiers(chemins: list, tailles: list[tuple[int, int]], jointures:
     coupes = coupes or [(0.0, 1.0)] * len(chemins)
     tailles = [_coupee(t, c, sens) for t, c in zip(tailles, coupes)]
     horiz = [(h, w) if sens == "bas" else (w, h) for w, h in tailles]
-    js = [Jointure(round(j.recouvrement * echelles[i + 1]), round(j.dy * echelles[i + 1]), j.score)
+    js = [Jointure(round(j.recouvrement * echelles[i + 1]), round(j.dy * echelles[i + 1]), j.score, j.points)
           for i, j in enumerate(jointures)]
     pos = positions(horiz, js)
     recs = recouvrements_retenus(js)
@@ -265,7 +323,7 @@ def assembler_pleine_def(chemins: list, tailles: list[tuple[int, int]], jointure
     coupes = coupes or [(0.0, 1.0)] * len(chemins)
     tailles = [_coupee(t, c, sens) for t, c in zip(tailles, coupes)]
     horiz = [(h, w) if sens == "bas" else (w, h) for w, h in tailles]
-    js = [Jointure(round(j.recouvrement * echelles[i + 1]), round(j.dy * echelles[i + 1]), j.score)
+    js = [Jointure(round(j.recouvrement * echelles[i + 1]), round(j.dy * echelles[i + 1]), j.score, j.points)
           for i, j in enumerate(jointures)]
     pos = positions(horiz, js)
     recs = recouvrements_retenus(js)
