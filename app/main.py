@@ -507,7 +507,9 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
                             exif=metadonnees.exif(d, p["dpi"]), xmp=metadonnees.xmp(d, p["dpi"]))
         del img
     else:
-        asm = json.loads(o_brut["assemblage"]) if o_brut["assemblage"] else _calculer_assemblage(oid)
+        asm = json.loads(o_brut["assemblage"]) if o_brut["assemblage"] else None
+        if not asm or "coupes" not in asm:   # absent, ou calculé par une ancienne version
+            asm = _calculer_assemblage(oid)
         chemins, tailles = [], []
         for p in parties:   # une partie à la fois en mémoire : le Pi n'a que 1 Go
             ctrl = json.loads(p["controles"])
