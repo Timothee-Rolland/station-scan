@@ -15,6 +15,8 @@ from PIL import Image, ImageFilter
 
 CHEVAUCHEMENT_MAX = 0.6   # fraction de la plus petite largeur
 SCORE_MIN = 0.6           # en dessous, le raccord n'est pas fiable
+DY_MAX = 0.05             # décalage vertical maximal entre deux parties (fraction de la hauteur) :
+                          # les pages sont posées alignées ; au-delà, c'est un faux raccord sur du blanc
 FOND = (250, 250, 248)
 JPEG_MAX = 65000         # plus grand côté possible d'un JPEG (65 535 px)
 
@@ -98,6 +100,8 @@ def _trouver_jointure(gauche: Image.Image, droite: Image.Image, chevauchement_ma
     for idx in meilleurs:
         dy, dx = np.unravel_index(idx, corr.shape)
         dy = dy - H if dy > H // 2 else dy
+        if abs(dy) > DY_MAX * H:
+            continue
         recouvrement = S - int(dx)          # le pic se trouve à S - recouvrement
         if recouvrement < 10:
             continue
@@ -134,7 +138,7 @@ def recouvrements_retenus(jointures: list[Jointure]) -> list[int]:
 def fondu(rec: int, largeur: int) -> tuple[int, int]:
     """Début et largeur du fondu dans une zone commune de `rec` px : court et centré, pour qu'on ne
     voie jamais deux scans mélangés sur une grande surface (le moindre écart y ferait des fantômes)."""
-    bw = min(rec, max(8, round(largeur * 0.03)))
+    bw = min(rec, max(4, round(largeur * 0.002)))   # ≈ 20 px à 600 dpi : assez pour cacher la couture
     return (rec - bw) // 2, bw
 
 
@@ -271,7 +275,7 @@ def assembler_pleine_def(chemins: list, tailles: list[tuple[int, int]], jointure
         W, H = H, W
     toile = (pyvips.Image.black(W, H, bands=3) + list(FOND)).cast("uchar")
     for i, (chemin, (x, y)) in enumerate(zip(chemins, pos)):
-        p = pyvips.Image.new_from_file(str(chemin))
+        p = pyvips.Image.new_from_file(str(chemin), access="sequential")   # sans fichier temporaire
         x0, y0, x1, y1 = _boite_coupe((p.width, p.height), coupes[i], sens)
         p = p.crop(x0, y0, x1 - x0, y1 - y0)
         if p.bands > 3:
@@ -300,12 +304,12 @@ def assembler_pleine_def(chemins: list, tailles: list[tuple[int, int]], jointure
         toile.tiffsave(tmp, compression="deflate", predictor="horizontal", tile=True, bigtiff=True,
                        xres=res, yres=res)
         Path(tmp).replace(p_tiff)
-        source = pyvips.Image.new_from_file(str(p_tiff))
+        source = pyvips.Image.new_from_file(str(p_tiff), access="sequential")
         jpeg = source.resize(f).copy(xres=res * f, yres=res * f)
     else:
         jpeg = toile
     tmp = str(p_jpeg) + ".tmp.jpg"
-    jpeg.jpegsave(tmp, Q=95, subsample_mode="off", optimize_coding=True)
+    jpeg.jpegsave(tmp, Q=95, subsample_mode="off")   # (optimize_coding ferait tout tenir en mémoire)
     Path(tmp).replace(p_jpeg)
     return (W, H), f
 
