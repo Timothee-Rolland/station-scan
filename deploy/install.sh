@@ -55,6 +55,20 @@ systemctl restart smbd
 # Mises à jour de sécurité automatiques
 dpkg-reconfigure -f noninteractive unattended-upgrades
 
+# Peu de mémoire (Pi 4 de 1 Go) : pas de bureau graphique, et 4 Go d'échange sur le SSD
+# pour les grosses images (A3 à 600 dpi, assemblage de leporellos)
+MEM_MO=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+if [ "$MEM_MO" -lt 3000 ]; then
+  systemctl set-default multi-user.target
+  if [ ! -f /swapfile-atelier ]; then
+    fallocate -l 4G /swapfile-atelier && chmod 600 /swapfile-atelier && mkswap /swapfile-atelier >/dev/null
+    echo "/swapfile-atelier none swap sw,pri=5 0 0" >> /etc/fstab
+  fi
+  swapon /swapfile-atelier 2>/dev/null || true
+  echo "vm.swappiness=20" > /etc/sysctl.d/90-atelier.conf && sysctl -q -p /etc/sysctl.d/90-atelier.conf
+  grep -q STATION_MEMOIRE /etc/station-scan.env || echo "STATION_MEMOIRE=reduite" >> /etc/station-scan.env
+fi
+
 # Nom réseau : http://atelier.local
 hostnamectl set-hostname atelier
 

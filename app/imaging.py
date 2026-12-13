@@ -364,4 +364,7 @@ def zone(source: Path, cadrage: dict, fx0: float, fy0: float,
                                  Image.Resampling.LANCZOS)
     out = io.BytesIO()
     morceau.convert("RGB").save(out, "JPEG", quality=88)
+    from . import config
+    if config.MEMOIRE_REDUITE:   # Pi de 1 Go : on ne garde pas 200 Mo d'image en mémoire
+        _cache.clear()
     return out.getvalue()
