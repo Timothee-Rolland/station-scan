@@ -32,6 +32,8 @@ if [ ! -d "$DEPOT/.git" ]; then
     echo "puis relance : sudo bash install.sh"
     exit 1
   fi
+else
+  sudo -u atelier git -C "$DEPOT" pull -q --ff-only || echo "Mise à jour du dépôt impossible : on garde la version présente."
 fi
 
 # Code et environnement Python
