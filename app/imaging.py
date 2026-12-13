@@ -238,15 +238,10 @@ def detecter(img: Image.Image) -> dict:
 
 # ---------- contrôles ----------
 
-def analyser(recadre: Image.Image, cadrage: dict) -> Analyse:
-    w, h = recadre.size
-    zone = recadre.convert("L").reduce(max(1, max(w, h) // 800))
-    moyenne = ImageStat.Stat(zone).mean[0]
-
-    cx, cy = w // 2, h // 2
-    d = min(DETAIL_PX, w, h) // 2
-    centre = recadre.crop((cx - d, cy - d, cx + d, cy + d)).convert("L")
-    contours = ImageStat.Stat(centre.filter(ImageFilter.FIND_EDGES)).var[0]
+def analyser(apercu: Image.Image, detail: Image.Image, cadrage: dict, w: int, h: int) -> Analyse:
+    """Contrôles : lumière (sur l'aperçu), netteté (sur le détail à 100 %), bords, cadrage."""
+    moyenne = ImageStat.Stat(apercu.convert("L")).mean[0]
+    contours = ImageStat.Stat(detail.convert("L").filter(ImageFilter.FIND_EDGES)).var[0]
 
     fx0, fy0, fx1, fy1 = cadrage["boite"]
     eps = 0.004
@@ -277,33 +272,105 @@ def _jpeg(img: Image.Image, chemin: Path, qualite: int = 85) -> None:
     tmp.replace(chemin)  # écriture atomique : jamais de fichier à moitié écrit
 
 
-def _ouvrir(source: Path) -> Image.Image:
+def _ouvrir(source: Path, cote_min: int | None = None) -> Image.Image:
+    """Ouvre un scan. Avec `cote_min`, le JPEG est décodé directement en plus petit (1/2, 1/4, 1/8)
+    tant que son grand côté reste au-dessus de `cote_min` : beaucoup moins de mémoire sur le Pi."""
     with Image.open(source) as img:
-        img = ImageOps.exif_transpose(img)
+        if cote_min and img.format == "JPEG":
+            k = 1
+            while k < 8 and max(img.size) / (k * 2) >= cote_min:
+                k *= 2
+            if k > 1:
+                img.draft("RGB", (img.width // k, img.height // k))
         img.load()
+        if img.getexif().get(0x0112, 1) != 1:     # sinon exif_transpose ferait une copie inutile
+            img = ImageOps.exif_transpose(img)
+    if cote_min and max(img.size) >= 2 * cote_min:   # PNG / TIFF : réduction après coup
+        img = img.reduce(max(img.size) // cote_min)
     return img.convert("RGB") if img.mode not in ("RGB", "L") else img
+
+
+# ---------- géométrie sans tout tourner : on ne travaille que sur la zone utile ----------
+
+def _geometrie(w: int, h: int, cadrage: dict):
+    T = cadrage.get("angle", 0.0) - 90 * (cadrage.get("quarts", 0) % 4)
+    t = math.radians(T)
+    c, s = math.cos(t), math.sin(t)
+    if abs(c) < 1e-12: c = 0.0
+    if abs(s) < 1e-12: s = 0.0
+    We, He = abs(w * c) + abs(h * s), abs(w * s) + abs(h * c)
+    return T, c, s, We, He
+
+
+def taille_finale(w: int, h: int, cadrage: dict) -> tuple[int, int]:
+    """Taille en pixels de l'œuvre recadrée, calculée sans ouvrir l'image."""
+    _, _, _, We, He = _geometrie(w, h, cadrage)
+    b = cadrage.get("boite", [0, 0, 1, 1])
+    return max(1, round((b[2] - b[0]) * We)), max(1, round((b[3] - b[1]) * He))
+
+
+def extraire(img, cadrage: dict, fr=(0.0, 0.0, 1.0, 1.0), fond=None,
+             taille_source: tuple[int, int] | None = None) -> Image.Image:
+    """Morceau `fr` (fractions de l'œuvre recadrée) du scan `img`, redressé.
+
+    Équivalent à appliquer(img, cadrage).crop(...), mais en une seule transformation affine :
+    aucune image intermédiaire tournée, donc environ deux fois moins de mémoire.
+    `taille_source` : taille du scan en pleine définition quand `img` est une version réduite.
+    `img` peut être une liste [image] : elle est alors vidée, pour que l'appelant ne garde pas
+    le scan complet en mémoire plus longtemps que nécessaire."""
+    jetable = img if isinstance(img, list) else None
+    if jetable is not None:
+        img = jetable.pop()
+    w, h = img.size
+    W0, H0 = taille_source or (w, h)
+    k = w / W0                                     # échelle de img par rapport au scan complet
+    T, c, s, We, He = _geometrie(W0, H0, cadrage)
+    b = cadrage.get("boite", [0, 0, 1, 1])
+    X0 = (b[0] + fr[0] * (b[2] - b[0])) * We; X1 = (b[0] + fr[2] * (b[2] - b[0])) * We
+    Y0 = (b[1] + fr[1] * (b[3] - b[1])) * He; Y1 = (b[1] + fr[3] * (b[3] - b[1])) * He
+    out_w, out_h = max(1, round((X1 - X0) * k)), max(1, round((Y1 - Y0) * k))
+    if abs(T % 360) < 1e-9:
+        x, y = round(X0 * k), round(Y0 * k)
+        return img.crop((x, y, x + out_w, y + out_h))
+    if fond is None and img.mode == "RGB":
+        fond = couleur_fond(img)
+    # point (u, v) du résultat → point du scan réduit : rotation inverse autour des centres
+    ox, oy = X0 - We / 2, Y0 - He / 2
+    coef = (c, -s, k * (W0 / 2 + c * ox - s * oy),
+            s, c, k * (H0 / 2 + s * ox + c * oy))
+    return img.transform((out_w, out_h), Image.Transform.AFFINE, coef,
+                         resample=Image.Resampling.BICUBIC, fillcolor=fond)
 
 
 def preparer_verification(source: Path, dossier: Path, base: str,
                           cadrage: dict | None = None) -> tuple[Analyse, dict, Path, Path, Path]:
     """Aperçu recadré, détail à 100 % et scan entier (pour l'ajustement).
 
-    Sans cadrage fourni, il est détecté automatiquement."""
-    img = _ouvrir(source)
+    Sans cadrage fourni, il est détecté automatiquement. Pour ménager la mémoire du Pi, tout se
+    fait sur une version réduite du scan, sauf le détail, extrait seul en pleine définition."""
+    with Image.open(source) as im:
+        W0, H0 = ImageOps.exif_transpose(im).size if im.getexif().get(0x0112) else im.size
+    petit = _ouvrir(source, cote_min=2 * APERCU_PX)
     if cadrage is None:
-        cadrage = detecter(img)
-    recadre = appliquer(img, cadrage)
-    a = analyser(recadre, cadrage)
-
-    apercu = recadre.copy(); apercu.thumbnail((APERCU_PX, APERCU_PX))
+        cadrage = detecter(petit)
+    fond = couleur_fond(petit)
+    apercu = extraire(petit, cadrage, fond=fond, taille_source=(W0, H0))
+    apercu.thumbnail((APERCU_PX, APERCU_PX))
     p_apercu = dossier / f"{base}-apercu.jpg"; _jpeg(apercu, p_apercu, 82)
-    cx, cy = recadre.width // 2, recadre.height // 2
-    d = min(DETAIL_PX, recadre.width, recadre.height) // 2
-    p_detail = dossier / f"{base}-detail.jpg"
-    _jpeg(recadre.crop((cx - d, cy - d, cx + d, cy + d)), p_detail, 88)
     p_entier = dossier / f"{base}-entier.jpg"
     if not p_entier.exists():
-        entier = img.copy(); entier.thumbnail((ENTIER_PX, ENTIER_PX)); _jpeg(entier, p_entier, 80)
+        entier = petit.copy(); entier.thumbnail((ENTIER_PX, ENTIER_PX)); _jpeg(entier, p_entier, 80)
+    del petit
+
+    larg, haut = taille_finale(W0, H0, cadrage)
+    d = min(DETAIL_PX, larg, haut)
+    fx, fy = d / larg / 2, d / haut / 2
+    plein = _ouvrir(source)
+    detail = extraire(plein, cadrage, (0.5 - fx, 0.5 - fy, 0.5 + fx, 0.5 + fy), fond=fond)
+    del plein
+    p_detail = dossier / f"{base}-detail.jpg"; _jpeg(detail, p_detail, 88)
+
+    a = analyser(apercu, detail, cadrage, larg, haut)
     _cache.clear()
     return a, cadrage, p_apercu, p_detail, p_entier
 
@@ -317,7 +384,10 @@ _SRGB = _profil_srgb()   # profil couleur inscrit dans chaque fichier : couleurs
 
 
 def recadrer(source: Path, cadrage: dict) -> Image.Image:
-    return appliquer(_ouvrir(source), cadrage)
+    """L'œuvre recadrée en pleine définition (la seule opération qui ouvre tout le scan)."""
+    tenue = [_ouvrir(source)]
+    fond = couleur_fond(tenue[0])
+    return extraire(tenue, cadrage, fond=fond)
 
 
 def enregistrer(img: Image.Image, dpi: int, p_original: Path, p_web_dir: Path, base: str,
@@ -334,8 +404,9 @@ def enregistrer(img: Image.Image, dpi: int, p_original: Path, p_web_dir: Path, b
     img.convert("RGB").save(tmp, "JPEG", quality=95, dpi=(dpi, dpi), subsampling=0, **meta)
     tmp.replace(p_original)
     for taille in tailles:
-        v = img.copy()
-        v.thumbnail((taille, taille))
+        r = min(1.0, taille / max(img.size))   # réduction directe : pas de copie pleine taille
+        v = img.resize((max(1, round(img.width * r)), max(1, round(img.height * r))),
+                       Image.Resampling.LANCZOS, reducing_gap=3.0)
         dest = p_web_dir / f"{base}-{taille}.webp"
         t = dest.with_suffix(".tmp.webp")
         v.convert("RGB").save(t, "WEBP", quality=82, **meta)
@@ -349,22 +420,28 @@ def zone(source: Path, cadrage: dict, fx0: float, fy0: float,
          fx1: float, fy1: float, largeur: int) -> bytes:
     """Morceau de l'œuvre recadrée en pleine définition, pour le zoom de la visionneuse.
 
-    L'image recadrée reste en mémoire pour que les zooms suivants soient rapides."""
-    cle = (str(source), repr(cadrage))
-    if cle not in _cache:
-        _cache.clear()
-        _cache[cle] = appliquer(_ouvrir(source), cadrage)
-    img = _cache[cle]
-    w, h = img.size
+    Le scan est décodé seulement à la finesse utile à l'écran ; sauf sur un Pi à peu de mémoire,
+    il reste en mémoire pour que les zooms suivants soient rapides."""
+    from . import config
     fx0, fy0, fx1, fy1 = max(0.0, fx0), max(0.0, fy0), min(1.0, fx1), min(1.0, fy1)
-    morceau = img.crop((int(fx0 * w), int(fy0 * h), int(fx1 * w), int(fy1 * h)))
     largeur = max(50, min(largeur, 3000))
+    with Image.open(source) as im:
+        W0, H0 = im.size
+    larg, _ = taille_finale(W0, H0, cadrage)
+    utile = (fx1 - fx0) * larg                      # pixels réels dans la zone demandée
+    cote_min = int(max(W0, H0) * min(1.0, largeur / max(utile, 1)))
+    cle = (str(source), cote_min)
+    if cle in _cache:
+        img = _cache[cle]
+    else:
+        _cache.clear()
+        img = _ouvrir(source, cote_min=cote_min if cote_min < max(W0, H0) else None)
+        if not config.MEMOIRE_REDUITE:
+            _cache[cle] = img
+    morceau = extraire(img, cadrage, (fx0, fy0, fx1, fy1), taille_source=(W0, H0))
     if morceau.width > largeur:
         morceau = morceau.resize((largeur, max(1, round(morceau.height * largeur / morceau.width))),
                                  Image.Resampling.LANCZOS)
     out = io.BytesIO()
     morceau.convert("RGB").save(out, "JPEG", quality=88)
-    from . import config
-    if config.MEMOIRE_REDUITE:   # Pi de 1 Go : on ne garde pas 200 Mo d'image en mémoire
-        _cache.clear()
     return out.getvalue()

@@ -235,3 +235,22 @@ def test_correction_apres_validation(client, tmp_path):
     assert [o["code"] for o in client.get("/api/catalogue?q=bon").json()] == [v["code"]]
     assert client.get("/api/catalogue?q=marees").json()[0]["code"] == v["code"]   # sans accent
     assert client.get("/api/catalogue?q=2021").json()[0]["code"] == v["code"]
+
+
+def test_extraire_equivaut_a_appliquer():
+    """Le recadrage économe en mémoire donne la même image que la rotation complète."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    from app.imaging import appliquer, extraire, taille_finale
+    rng = np.random.default_rng(0)
+    img = Image.fromarray((rng.random((600, 900, 3)) * 255).astype("uint8")).filter(ImageFilter.GaussianBlur(6))
+    for quarts in range(4):
+        for angle in (0, 4.0, -9.5):
+            cad = {"quarts": quarts, "angle": angle, "boite": [0.1, 0.15, 0.85, 0.9]}
+            ref, ex = appliquer(img, cad), extraire(img, cad, fond=(255, 255, 255))
+            tf = taille_finale(*img.size, cad)
+            assert abs(ref.width - ex.width) <= 3 and abs(ref.height - ex.height) <= 3
+            assert abs(tf[0] - ex.width) <= 1 and abs(tf[1] - ex.height) <= 1
+            w, h = min(ref.width, ex.width), min(ref.height, ex.height)
+            ecart = np.abs(np.asarray(ref.crop((0, 0, w, h)), float) - np.asarray(ex.crop((0, 0, w, h)), float)).mean()
+            assert ecart < 4, (quarts, angle, ecart)
