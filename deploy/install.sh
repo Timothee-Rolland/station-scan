@@ -56,7 +56,7 @@ cat "$DEPOT/deploy/smb-arrivee.conf" >> "$SMB"
 testparm -s >/dev/null 2>&1 || { echo "Configuration Samba invalide"; exit 1; }
 # atelier.local annoncé seulement en IPv4 : sinon le Mac peut passer par l'IPv6 publique du Pi,
 # que « hosts allow » refuse
-sed -i 's/^#\?use-ipv6=.*/use-ipv6=no/' /etc/avahi/avahi-daemon.conf
+sed -i 's/^#\?use-ipv6=.*/use-ipv6=no/; s/^#\?publish-aaaa-on-ipv4=.*/publish-aaaa-on-ipv4=no/' /etc/avahi/avahi-daemon.conf
 systemctl enable smbd avahi-daemon
 systemctl restart avahi-daemon
 systemctl restart smbd
