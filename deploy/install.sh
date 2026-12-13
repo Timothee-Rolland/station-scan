@@ -84,6 +84,13 @@ if [ -f "$CONFIG_BOOT" ] && ! grep -q "^dtoverlay=gpio-fan" "$CONFIG_BOOT"; then
   echo "dtoverlay=gpio-fan,gpiopin=14,temp=60000" >> "$CONFIG_BOOT"
 fi
 
+# Wi-Fi sans économie d'énergie (évite les décrochages) et journaux gardés après redémarrage
+for c in $(nmcli -g NAME,TYPE connection show 2>/dev/null | awk -F: '$2 ~ /wireless/ {print $1}'); do
+  nmcli connection modify "$c" 802-11-wireless.powersave 2 || true
+done
+mkdir -p /etc/systemd/journald.conf.d /var/log/journal
+printf '[Journal]\nStorage=persistent\nSystemMaxUse=200M\n' > /etc/systemd/journald.conf.d/90-atelier.conf
+
 # Nom réseau : http://atelier.local
 hostnamectl set-hostname atelier
 
