@@ -84,7 +84,10 @@ cat > /etc/cron.d/atelier <<CRON
 CRON
 rm -f /etc/cron.d/sauvegarde-atelier
 
+systemctl restart station-scan   # prend en compte les réglages ajoutés plus haut
+
 echo
+[ "${MEM_MO:-9999}" -lt 3000 ] && echo "Pi à peu de mémoire : redémarre-le une fois (sudo reboot) pour couper le bureau graphique."
 echo "Reste à faire à la main :"
 echo " - Tailscale : curl -fsSL https://tailscale.com/install.sh | sh && tailscale up --ssh"
 echo " - Remplir /etc/sauvegarde-atelier.env : sauvegarde (disque USB, R2), Drive commun, alertes"
