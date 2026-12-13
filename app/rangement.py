@@ -5,7 +5,8 @@
         Recto n°1 - novembre 2023 (A-INC-23-001)/
           Recto n°1 - novembre 2023 (A-INC-23-001).jpg     ← l'original
           Fiche.txt                                          ← lisible d'un double-clic
-          Scans partiels/…  - partie 2.jpg                   ← œuvres en plusieurs scans
+          Scans d'origine/…                                  ← fichiers du scanner, intacts
+          Scans partiels/…  - partie 2.jpg                   ← œuvres en plusieurs scans, recadrées
           Versions web/…  - 2000 px.webp
           .fiche.json                                        ← pour les programmes (caché)
 
@@ -19,6 +20,7 @@ from pathlib import Path
 
 from . import metadonnees
 
+ORIGINES = "Scans d'origine"
 PARTIES = "Scans partiels"
 WEB = "Versions web"
 FICHE_TXT = "Fiche.txt"

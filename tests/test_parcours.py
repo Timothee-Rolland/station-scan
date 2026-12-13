@@ -180,6 +180,10 @@ def test_assemblage_leporello(client, tmp_path):
     assert (arch / "Scans partiels" / f"{lib} - partie 2.jpg").exists()
     assert (arch / "Versions web" / f"{lib} - 800 px.webp").exists()
     assert (arch / "Versions web" / f"{lib} - partie 2 - 800 px.webp").exists()
+    origines = sorted((arch / "Scans d'origine").iterdir())        # fichiers du scanner, intacts
+    assert [f.name for f in origines] == [f"{lib} - scan d'origine {i}.jpg" for i in (1, 2, 3)]
+    assert origines[0].read_bytes() == (tmp_path / "p0.jpg").read_bytes()
+    assert not list((tmp_path / "archives").rglob(".en-cours-*"))
     assert abs(v["largeur_cm"] - 3000 / 300 * 2.54) < 0.3
 
 
@@ -266,3 +270,25 @@ def test_extraire_equivaut_a_appliquer():
             w, h = min(ref.width, ex.width), min(ref.height, ex.height)
             ecart = np.abs(np.asarray(ref.crop((0, 0, w, h)), float) - np.asarray(ex.crop((0, 0, w, h)), float)).mean()
             assert ecart < 4, (quarts, angle, ecart)
+
+
+def test_assemblage_economie_memoire(tmp_path):
+    """Assemblage depuis les fichiers, une partie à la fois, et réduit s'il est trop grand."""
+    import numpy as np
+    from PIL import Image
+    from app import assemblage
+    rng = np.random.default_rng(1)
+    for sens in ("droite", "bas"):
+        chemins, tailles = [], []
+        for i in range(3):
+            im = Image.fromarray((rng.random((400, 600, 3)) * 255).astype("uint8"))
+            if sens == "bas":
+                im = im.transpose(Image.Transpose.TRANSPOSE)
+            c = tmp_path / f"{sens}{i}.png"; im.save(c); chemins.append(c); tailles.append(im.size)
+        js = [assemblage.Jointure(100, 0, 0.9)] * 2
+        plein, f = assemblage.assembler_fichiers(chemins, tailles, js, [1.0] * 3, sens)
+        assert f == 1.0
+        attendu = (1600, 400) if sens == "droite" else (400, 1600)
+        assert plein.size == attendu
+        reduit, f = assemblage.assembler_fichiers(chemins, tailles, js, [1.0] * 3, sens, max_pixels=160_000)
+        assert abs(f - 0.5) < 0.01 and abs(reduit.width - attendu[0] / 2) <= 2

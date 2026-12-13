@@ -28,4 +28,4 @@ if [ -s "$DEPL" ]; then
   rm -f "$DEPL.encours"
 fi
 
-rclone copy "$DATA/archives" "$DRIVE_DEST" --exclude "*.tmp*" --transfers 2 --log-level NOTICE
+rclone copy "$DATA/archives" "$DRIVE_DEST" --exclude "*.tmp*" --exclude ".en-cours-*/**" --transfers 2 --log-level NOTICE

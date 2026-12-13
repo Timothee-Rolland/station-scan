@@ -150,3 +150,45 @@ def assembler(images: list[Image.Image], jointures: list[Jointure], echelles: li
     pos = positions([im.size for im in imgs], js)
     out = composer(imgs, pos, recouvrements_retenus(js))
     return out.transpose(Image.Transpose.TRANSPOSE) if sens == "bas" else out
+
+
+def assembler_fichiers(chemins: list, tailles: list[tuple[int, int]], jointures: list[Jointure],
+                       echelles: list[float], sens: str = "droite",
+                       max_pixels: int = 400_000_000) -> tuple[Image.Image, float]:
+    """Comme assembler(), mais à partir des parties déjà enregistrées sur disque, chargées une par une :
+    une seule partie en mémoire à la fois, plus la toile. Si l'œuvre entière dépasse `max_pixels`
+    (ou la limite du JPEG), elle est assemblée à une définition réduite (facteur renvoyé) ;
+    les parties, elles, restent en pleine définition dans « Scans partiels »."""
+    from .imaging import _ouvrir
+    horiz = [(h, w) if sens == "bas" else (w, h) for w, h in tailles]
+    js = [Jointure(round(j.recouvrement * echelles[i + 1]), round(j.dy * echelles[i + 1]), j.score)
+          for i, j in enumerate(jointures)]
+    pos = positions(horiz, js)
+    recs = recouvrements_retenus(js)
+    W = max(x + w for (w, _), (x, _) in zip(horiz, pos))
+    H = max(y + h for (_, h), (_, y) in zip(horiz, pos))
+    f = min(1.0, (max_pixels / (W * H)) ** 0.5, 65000 / max(W, H))
+    taille = (round(W * f), round(H * f))
+    toile = Image.new("RGB", (taille[1], taille[0]) if sens == "bas" else taille, FOND)
+    for i, (chemin, (w, h), (x, y)) in enumerate(zip(chemins, horiz, pos)):
+        cible = (max(1, round(w * f)), max(1, round(h * f)))
+        p = _ouvrir(chemin, cote_min=max(cible))
+        if sens == "bas":
+            p = p.transpose(Image.Transpose.TRANSPOSE)
+        if p.size != cible:
+            p = p.resize(cible, Image.Resampling.LANCZOS)
+        p = p.convert("RGB")
+        rec = round(recs[i - 1] * f) if i > 0 else 0
+        masque = None
+        if rec > 0:
+            rampe = np.full(cible[0], 255, dtype=np.uint8)
+            rampe[:rec] = np.linspace(0, 255, rec).astype(np.uint8)
+            masque = Image.fromarray(np.tile(rampe, (cible[1], 1)), "L")
+        xy = (round(x * f), round(y * f))
+        if sens == "bas":   # on revient au sens vertical pour coller, sans retourner toute la toile
+            p = p.transpose(Image.Transpose.TRANSPOSE)
+            masque = masque.transpose(Image.Transpose.TRANSPOSE) if masque else None
+            xy = (xy[1], xy[0])
+        toile.paste(p, xy, masque)
+        del p, masque
+    return toile, f

@@ -429,6 +429,20 @@ def changer_sens(oid: int, s: Sens):
 
 @app.post("/api/oeuvres/{oid}/valider")
 def valider(oid: int):
+    # Un seul enregistrement à la fois (gros calculs sur le Pi), et la base n'est pas verrouillée
+    # pendant le travail sur les images : seulement pour lire la fiche puis pour l'enregistrer.
+    if not _verrou_validation.acquire(timeout=1):
+        raise HTTPException(409, "Un enregistrement est déjà en cours, patiente un peu")
+    try:
+        return _valider(oid)
+    finally:
+        _verrou_validation.release()
+
+
+_verrou_validation = threading.Lock()
+
+
+def _valider(oid: int):
     with db.tx() as c:
         o = _oeuvre(c, oid)
         if o["etat"] == "validee":
@@ -446,55 +460,82 @@ def valider(oid: int):
         noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}
         fiche = dict(o, code=code, largeur_cm=larg, hauteur_cm=haut,
                      techniques_noms=[noms[t] for t in o["techniques"] if t in noms])
-        dossier = rangement.dossier_relatif(fiche)
-        lib = rangement.libelle(fiche)
-        arch = config.ARCHIVE_DIR / dossier
-        if arch.exists():
-            raise HTTPException(409, "Un dossier porte déjà ce nom dans les archives")
-        arch.mkdir(parents=True)
-        d = metadonnees.description(fiche)
-        if len(parties) == 1:
-            p = parties[0]
-            ctrl = json.loads(p["controles"])
-            img = imaging.recadrer(Path(p["fichier"]), ctrl["_cadrage"])
-            imaging.enregistrer(img, p["dpi"], rangement.original(arch, lib), config.WEB_DIR, code,
-                                exif=metadonnees.exif(d, p["dpi"]), xmp=metadonnees.xmp(d, p["dpi"]))
-            del img
-        else:
-            asm = json.loads(o_brut["assemblage"]) if o_brut["assemblage"] else _calculer_assemblage(oid)
-            images = []
-            for p in parties:
-                ctrl = json.loads(p["controles"])
-                img = imaging.recadrer(Path(p["fichier"]), ctrl["_cadrage"])
-                partie = f"partie {p['numero']} sur {len(parties)}"
-                base = f"{code}-p{p['numero']}"
-                imaging.enregistrer(img, p["dpi"], rangement.partie(arch, lib, p["numero"]), config.WEB_DIR, base,
-                                    tailles=(800, imaging.VIGNETTE_PX),
-                                    exif=metadonnees.exif(d, p["dpi"], partie),
-                                    xmp=metadonnees.xmp(d, p["dpi"], partie))
-                _copier_web(arch, lib, base, (800,), p["numero"])
-                images.append(img)
-            # les aperçus ont été mis à l'échelle de la première partie
-            ref = parties[0]["largeur_px"] / asm["largeurs_apercu"][0]
-            echelles = [ref] * len(images)
-            js = [assemblage.Jointure(**j) for j in asm["jointures"]]
-            tout = assemblage.assembler(images, js, echelles, o_brut["sens"])
-            del images
-            dpi = parties[0]["dpi"]
-            larg, haut = round(tout.width / dpi * 2.54, 1), round(tout.height / dpi * 2.54, 1)
-            fiche.update(largeur_cm=larg, hauteur_cm=haut)
-            d = metadonnees.description(fiche)
-            imaging.enregistrer(tout, dpi, rangement.original(arch, lib), config.WEB_DIR, code,
-                                exif=metadonnees.exif(d, dpi), xmp=metadonnees.xmp(d, dpi))
-            del tout
-        _copier_web(arch, lib, code, (2000, 800))
-        fiche["validee_le"] = datetime.now().strftime("%Y-%m-%d")
-        _ecrire_fiches(arch, fiche, d)
+    dossier = rangement.dossier_relatif(fiche)
+    lib = rangement.libelle(fiche)
+    final = config.ARCHIVE_DIR / dossier
+    if final.exists():
+        raise HTTPException(409, "Un dossier porte déjà ce nom dans les archives")
+    # tout est écrit dans un dossier caché, renommé à la fin : un échec ne laisse rien de bancal
+    arch = final.parent / f".en-cours-{final.name}"
+    shutil.rmtree(arch, ignore_errors=True)
+    arch.mkdir(parents=True)
+    try:
+        _ecrire_archive(arch, lib, code, fiche, parties, o_brut, oid)
+        arch.rename(final)
+    except BaseException:
+        shutil.rmtree(arch, ignore_errors=True)
+        raise
+    fiche = json.loads((final / rangement.FICHE_JSON).read_text())
+    with db.tx() as c:
         c.execute("""UPDATE oeuvres SET code=?, dossier=?, etat='validee', largeur_cm=?, hauteur_cm=?,
-                     validee_le=datetime('now','localtime') WHERE id=?""", (code, dossier, larg, haut, oid))
+                     validee_le=datetime('now','localtime') WHERE id=?""",
+                  (code, dossier, fiche["largeur_cm"], fiche["hauteur_cm"], oid))
         res = _oeuvre(c, oid)
     shutil.move(str(config.WORK_DIR / f"oeuvre-{oid}"), str(config.TRASH_DIR / f"oeuvre-{oid}-brut"))
     return res
+
+
+def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_brut, oid: int) -> None:
+    """Remplit le dossier d'une œuvre : scans d'origine intacts, parties recadrées, œuvre entière,
+    versions web et fiches. Une seule image en pleine définition en mémoire à la fois."""
+    d = metadonnees.description(fiche)
+    for p in parties:   # copies exactes des fichiers du scanner : ni recadrage, ni recompression
+        src = Path(p["fichier"])
+        n = f" {p['numero']}" if len(parties) > 1 else ""
+        dest = arch / rangement.ORIGINES / f"{lib} - scan d'origine{n}{src.suffix.lower()}"
+        dest.parent.mkdir(exist_ok=True)
+        shutil.copy2(src, dest)
+    if len(parties) == 1:
+        p = parties[0]
+        ctrl = json.loads(p["controles"])
+        img = imaging.recadrer(Path(p["fichier"]), ctrl["_cadrage"])
+        imaging.enregistrer(img, p["dpi"], rangement.original(arch, lib), config.WEB_DIR, code,
+                            exif=metadonnees.exif(d, p["dpi"]), xmp=metadonnees.xmp(d, p["dpi"]))
+        del img
+    else:
+        asm = json.loads(o_brut["assemblage"]) if o_brut["assemblage"] else _calculer_assemblage(oid)
+        chemins, tailles = [], []
+        for p in parties:   # une partie à la fois en mémoire : le Pi n'a que 1 Go
+            ctrl = json.loads(p["controles"])
+            img = imaging.recadrer(Path(p["fichier"]), ctrl["_cadrage"])
+            partie = f"partie {p['numero']} sur {len(parties)}"
+            base = f"{code}-p{p['numero']}"
+            chemin = rangement.partie(arch, lib, p["numero"])
+            imaging.enregistrer(img, p["dpi"], chemin, config.WEB_DIR, base,
+                                tailles=(800, imaging.VIGNETTE_PX),
+                                exif=metadonnees.exif(d, p["dpi"], partie),
+                                xmp=metadonnees.xmp(d, p["dpi"], partie))
+            _copier_web(arch, lib, base, (800,), p["numero"])
+            chemins.append(chemin); tailles.append(img.size)
+            del img
+        # les aperçus ont été mis à l'échelle de la première partie
+        ref = parties[0]["largeur_px"] / asm["largeurs_apercu"][0]
+        js = [assemblage.Jointure(**j) for j in asm["jointures"]]
+        tout, f = assemblage.assembler_fichiers(
+            chemins, tailles, js, [ref] * len(chemins), o_brut["sens"],
+            max_pixels=120_000_000 if config.MEMOIRE_REDUITE else 600_000_000)
+        dpi = parties[0]["dpi"]
+        larg = round(tout.width / (dpi * f) * 2.54, 1)
+        haut = round(tout.height / (dpi * f) * 2.54, 1)
+        dpi = max(1, round(dpi * f))   # l'œuvre entière peut être en définition réduite
+        fiche.update(largeur_cm=larg, hauteur_cm=haut)
+        d = metadonnees.description(fiche)
+        imaging.enregistrer(tout, dpi, rangement.original(arch, lib), config.WEB_DIR, code,
+                            exif=metadonnees.exif(d, dpi), xmp=metadonnees.xmp(d, dpi))
+        del tout
+    _copier_web(arch, lib, code, (2000, 800))
+    fiche["validee_le"] = datetime.now().strftime("%Y-%m-%d")
+    _ecrire_fiches(arch, fiche, d)
 
 
 @app.post("/api/oeuvres/{oid}/annuler")
