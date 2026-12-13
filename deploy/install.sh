@@ -54,7 +54,11 @@ sed -i '/^# >>> atelier/,/^# <<< atelier/d; /^# Ajouté à \/etc\/samba\/smb.con
 grep -q "map to guest" "$SMB" || sed -i '/^\[global\]/a\   map to guest = Bad User\n   fruit:metadata = stream\n   fruit:model = MacPro' "$SMB"
 cat "$DEPOT/deploy/smb-arrivee.conf" >> "$SMB"
 testparm -s >/dev/null 2>&1 || { echo "Configuration Samba invalide"; exit 1; }
-systemctl enable --now smbd avahi-daemon
+# atelier.local annoncé seulement en IPv4 : sinon le Mac peut passer par l'IPv6 publique du Pi,
+# que « hosts allow » refuse
+sed -i 's/^#\?use-ipv6=.*/use-ipv6=no/' /etc/avahi/avahi-daemon.conf
+systemctl enable smbd avahi-daemon
+systemctl restart avahi-daemon
 systemctl restart smbd
 
 # Mises à jour de sécurité automatiques
