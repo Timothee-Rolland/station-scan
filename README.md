@@ -66,6 +66,7 @@ Le nom de l'artiste se règle par `STATION_ARTISTE`.
 - `simulation` : pour développer et faire essayer l'interface.
 - `escl` : le Pi pilote l'imprimante par le réseau via `sane-airscan` (bouton « Scanner » de l'appli). Option préférée, à valider sur le vrai WF-7840.
 - `dossier` : l'imprimante dépose dans le partage Samba `arrivee`, le Pi rattache le fichier à la fiche en attente. Solution de repli sûre.
+- Partages réseau sans mot de passe (réseau de la maison seulement), visibles dans le Finder sous « atelier » : `arrivee` (dépôt de l'imprimante) et `Oeuvres` (archives validées, en lecture seule ; les corrections passent par l'appli).
 
 ### Robustesse
 

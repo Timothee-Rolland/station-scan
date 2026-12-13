@@ -45,10 +45,15 @@ cp "$DEPOT/deploy/station-scan.service" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now station-scan
 
-# Dossier partagé pour l'imprimante (compte Samba dédié « imprimante »)
-id imprimante >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin imprimante
-grep -q "^\[arrivee\]" /etc/samba/smb.conf || cat "$DEPOT/deploy/smb-arrivee.conf" >> /etc/samba/smb.conf
-systemctl restart smbd   # le mot de passe du compte est demandé tout à la fin du script
+# Partages réseau sans mot de passe (réseau de la maison) : « arrivee » pour l'imprimante,
+# « Oeuvres » en lecture seule pour voir les archives depuis le Finder
+SMB=/etc/samba/smb.conf
+sed -i '/^# >>> atelier/,/^# <<< atelier/d; /^# Ajouté à \/etc\/samba\/smb.conf/,$d' "$SMB"
+grep -q "map to guest" "$SMB" || sed -i '/^\[global\]/a\   map to guest = Bad User\n   fruit:metadata = stream\n   fruit:model = MacPro' "$SMB"
+cat "$DEPOT/deploy/smb-arrivee.conf" >> "$SMB"
+testparm -s >/dev/null 2>&1 || { echo "Configuration Samba invalide"; exit 1; }
+systemctl enable --now smbd avahi-daemon
+systemctl restart smbd
 
 # Mises à jour de sécurité automatiques
 dpkg-reconfigure -f noninteractive unattended-upgrades
@@ -90,12 +95,6 @@ rm -f /etc/cron.d/sauvegarde-atelier
 
 systemctl restart station-scan   # prend en compte les réglages ajoutés plus haut
 
-# En dernier, parce que c'est la seule question du script : tout le reste est déjà en place
-if ! pdbedit -u imprimante >/dev/null 2>&1; then
-  echo
-  echo "Choisis le mot de passe du dossier partagé « imprimante » (à saisir aussi dans l'imprimante) :"
-  smbpasswd -a imprimante || echo "Pas de mot de passe choisi : relance plus tard « sudo smbpasswd -a imprimante »."
-fi
 
 echo
 [ "${MEM_MO:-9999}" -lt 3000 ] && echo "Pi à peu de mémoire : redémarre-le une fois (sudo reboot) pour couper le bureau graphique."
