@@ -48,9 +48,7 @@ systemctl enable --now station-scan
 # Dossier partagé pour l'imprimante (compte Samba dédié « imprimante »)
 id imprimante >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin imprimante
 grep -q "^\[arrivee\]" /etc/samba/smb.conf || cat "$DEPOT/deploy/smb-arrivee.conf" >> /etc/samba/smb.conf
-echo "Mot de passe Samba du compte « imprimante » (à saisir aussi dans l'imprimante) :"
-smbpasswd -a imprimante
-systemctl restart smbd
+systemctl restart smbd   # le mot de passe du compte est demandé tout à la fin du script
 
 # Mises à jour de sécurité automatiques
 dpkg-reconfigure -f noninteractive unattended-upgrades
@@ -69,6 +67,12 @@ if [ "$MEM_MO" -lt 3000 ]; then
   grep -q STATION_MEMOIRE /etc/station-scan.env || echo "STATION_MEMOIRE=reduite" >> /etc/station-scan.env
 fi
 
+# Ventilateur du boîtier GeeekPi/52Pi (fil bleu sur GPIO14) : seulement au-delà de 60 °C
+CONFIG_BOOT=/boot/firmware/config.txt
+if [ -f "$CONFIG_BOOT" ] && ! grep -q "^dtoverlay=gpio-fan" "$CONFIG_BOOT"; then
+  echo "dtoverlay=gpio-fan,gpiopin=14,temp=60000" >> "$CONFIG_BOOT"
+fi
+
 # Nom réseau : http://atelier.local
 hostnamectl set-hostname atelier
 
@@ -85,6 +89,13 @@ CRON
 rm -f /etc/cron.d/sauvegarde-atelier
 
 systemctl restart station-scan   # prend en compte les réglages ajoutés plus haut
+
+# En dernier, parce que c'est la seule question du script : tout le reste est déjà en place
+if ! pdbedit -u imprimante >/dev/null 2>&1; then
+  echo
+  echo "Choisis le mot de passe du dossier partagé « imprimante » (à saisir aussi dans l'imprimante) :"
+  smbpasswd -a imprimante || echo "Pas de mot de passe choisi : relance plus tard « sudo smbpasswd -a imprimante »."
+fi
 
 echo
 [ "${MEM_MO:-9999}" -lt 3000 ] && echo "Pi à peu de mémoire : redémarre-le une fois (sudo reboot) pour couper le bureau graphique."
