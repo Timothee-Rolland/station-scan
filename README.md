@@ -34,8 +34,8 @@ Tests : `.venv/bin/pip install pytest httpx && .venv/bin/python -m pytest -q`
 À la validation, l'œuvre reçoit son code interne, attribué une fois pour toutes : technique (lettre),
 série (3 lettres, absente sans série), année, numéro — ex. `A-VIV-24-017`. Le site garde ses propres
 numéros (`CRH-…`) et fait foi : on peut scanner plus que ce qui sera publié.
-L'original recadré part dans `archives/<code>/` (JPEG qualité 95, dpi inscrit) avec `fiche.json`,
-et trois tailles WebP partent dans `web/` pour le site. Rien n'est effacé : les scans refaits ou
+L'original recadré part dans les archives (JPEG qualité 95, dpi inscrit), rangé pour être parcouru
+à la main (voir « Rangement des archives »), et trois tailles WebP partent dans `web/` pour l'appli. Rien n'est effacé : les scans refaits ou
 annulés vont dans `corbeille/`.
 
 ### Métadonnées dans les fichiers
@@ -59,7 +59,7 @@ Le nom de l'artiste se règle par `STATION_ARTISTE`.
 - Œuvres en plusieurs scans : les parties (qui se chevauchent de 3 à 5 cm, de gauche à droite ou de
   haut en bas) sont raccordées automatiquement avec un fondu. Un raccord douteux est signalé et les
   parties sont alors posées côte à côte. L'image assemblée devient l'original ; chaque partie est
-  gardée dans `archives/<code>/parties/` et en version web `<code>-pN-*.webp`.
+  gardée dans le sous-dossier `Scans partiels/` de l'œuvre.
 
 ### Trois façons de recevoir le scan (`STATION_SCANNER`)
 
@@ -74,11 +74,26 @@ Le nom de l'artiste se règle par `STATION_ARTISTE`.
 - Au redémarrage, un scan interrompu est signalé et l'appli propose de le refaire.
 - L'interface affiche « Le poste redémarre, un instant… » tant que le Pi ne répond pas.
 
+## Rangement des archives
+
+```
+Oeuvres/
+  In comune/
+    Recto n°1 - novembre 2023 (A-INC-23-001)/
+      Recto n°1 - novembre 2023 (A-INC-23-001).jpg     original
+      Fiche.txt                                          fiche lisible
+      Scans partiels/   Versions web/   .fiche.json      (caché, pour les programmes)
+    Sans titre - aquarelle - vers 2023 (A-INC-23-002)/
+  Sans série/
+```
+
+Le nom commence par ce qu'un humain cherche ; le code entre parenthèses distingue deux œuvres de
+même titre et renvoie à l'appli. Corriger la fiche renomme dossier et fichiers (voir `app/rangement.py`).
+
 ## Vers le Drive commun
 
-Chaque œuvre validée a son dossier `archives/<code>/` : original, parties, `web/` et `fiche.json`.
-Toutes les 10 minutes, `envoi-drive.sh` le copie vers le Drive commun (rien n'est jamais effacé
-côté Drive) ; la mise en ligne sur le site se fait ensuite à la main.
+Toutes les 10 minutes, `envoi-drive.sh` copie les archives vers le Drive commun (rien n'est jamais
+effacé côté Drive ; un dossier renommé par une correction y est déplacé de la même façon) ; la mise en ligne sur le site se fait ensuite à la main.
 
 ## Alertes
 

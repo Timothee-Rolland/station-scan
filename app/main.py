@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import assemblage, config, db, imaging, metadonnees, scanner
+from . import rangement, assemblage, config, db, imaging, metadonnees, scanner
 
 log = logging.getLogger("station")
 STATIC = Path(__file__).parent / "static"
@@ -73,6 +73,28 @@ def _oeuvre(c, oid: int) -> dict:
         s = c.execute("SELECT nom FROM series WHERE id=?", (o["serie_id"],)).fetchone()
         o["serie"] = s["nom"] if s else None
     return o
+
+
+def _archive(o: dict) -> Path:
+    """Dossier actuel d'une œuvre validée (voir rangement.py)."""
+    return config.ARCHIVE_DIR / (o.get("dossier") or o["code"])
+
+
+def _copier_web(arch: Path, lib: str, base: str, tailles, n: int | None = None) -> None:
+    """Versions web aussi dans le dossier de l'œuvre, sous des noms lisibles : il part tel quel
+    vers le Drive commun. Celles de l'appli (config.WEB_DIR) gardent le code comme nom."""
+    for t in tailles:
+        src = config.WEB_DIR / f"{base}-{t}.webp"
+        if src.exists():
+            dest = rangement.web(arch, lib, t, n)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+
+
+def _ecrire_fiches(arch: Path, fiche: dict, d: dict) -> None:
+    (arch / rangement.FICHE_TXT).write_text(rangement.fiche_texte(d, fiche), encoding="utf-8")
+    (arch / rangement.FICHE_JSON).write_text(json.dumps(dict(fiche, metadonnees=d), ensure_ascii=False,
+                                                         indent=1, default=str))
 
 
 def _nouveau_code(c, oeuvre: dict) -> str:
@@ -417,8 +439,6 @@ def valider(oid: int):
             raise HTTPException(409, "Il reste un scan en cours ou en erreur")
         o_brut = c.execute("SELECT sens, assemblage FROM oeuvres WHERE id=?", (oid,)).fetchone()
         code = _nouveau_code(c, o)
-        arch = config.ARCHIVE_DIR / code
-        arch.mkdir(parents=True, exist_ok=True)
         larg = haut = 0.0
         for p in parties:  # parties posées côte à côte
             larg += round(p["largeur_px"] / p["dpi"] * 2.54, 1)
@@ -426,25 +446,33 @@ def valider(oid: int):
         noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}
         fiche = dict(o, code=code, largeur_cm=larg, hauteur_cm=haut,
                      techniques_noms=[noms[t] for t in o["techniques"] if t in noms])
+        dossier = rangement.dossier_relatif(fiche)
+        lib = rangement.libelle(fiche)
+        arch = config.ARCHIVE_DIR / dossier
+        if arch.exists():
+            raise HTTPException(409, "Un dossier porte déjà ce nom dans les archives")
+        arch.mkdir(parents=True)
         d = metadonnees.description(fiche)
         if len(parties) == 1:
             p = parties[0]
             ctrl = json.loads(p["controles"])
             img = imaging.recadrer(Path(p["fichier"]), ctrl["_cadrage"])
-            imaging.enregistrer(img, p["dpi"], arch / f"{code}.jpg", config.WEB_DIR, code,
+            imaging.enregistrer(img, p["dpi"], rangement.original(arch, lib), config.WEB_DIR, code,
                                 exif=metadonnees.exif(d, p["dpi"]), xmp=metadonnees.xmp(d, p["dpi"]))
+            del img
         else:
             asm = json.loads(o_brut["assemblage"]) if o_brut["assemblage"] else _calculer_assemblage(oid)
-            images, echelles = [], []
+            images = []
             for p in parties:
                 ctrl = json.loads(p["controles"])
                 img = imaging.recadrer(Path(p["fichier"]), ctrl["_cadrage"])
                 partie = f"partie {p['numero']} sur {len(parties)}"
                 base = f"{code}-p{p['numero']}"
-                imaging.enregistrer(img, p["dpi"], arch / "parties" / f"{base}.jpg", config.WEB_DIR, base,
+                imaging.enregistrer(img, p["dpi"], rangement.partie(arch, lib, p["numero"]), config.WEB_DIR, base,
                                     tailles=(800, imaging.VIGNETTE_PX),
                                     exif=metadonnees.exif(d, p["dpi"], partie),
                                     xmp=metadonnees.xmp(d, p["dpi"], partie))
+                _copier_web(arch, lib, base, (800,), p["numero"])
                 images.append(img)
             # les aperçus ont été mis à l'échelle de la première partie
             ref = parties[0]["largeur_px"] / asm["largeurs_apercu"][0]
@@ -456,15 +484,14 @@ def valider(oid: int):
             larg, haut = round(tout.width / dpi * 2.54, 1), round(tout.height / dpi * 2.54, 1)
             fiche.update(largeur_cm=larg, hauteur_cm=haut)
             d = metadonnees.description(fiche)
-            imaging.enregistrer(tout, dpi, arch / f"{code}.jpg", config.WEB_DIR, code,
+            imaging.enregistrer(tout, dpi, rangement.original(arch, lib), config.WEB_DIR, code,
                                 exif=metadonnees.exif(d, dpi), xmp=metadonnees.xmp(d, dpi))
-        # versions web aussi dans le dossier de l'œuvre : il part tel quel vers le Drive commun
-        (arch / "web").mkdir(exist_ok=True)
-        for f in config.WEB_DIR.glob(f"{code}-*.webp"):
-            shutil.copy2(f, arch / "web" / f.name)
-        (arch / "fiche.json").write_text(json.dumps(dict(fiche, metadonnees=d), ensure_ascii=False, indent=1, default=str))
-        c.execute("""UPDATE oeuvres SET code=?, etat='validee', largeur_cm=?, hauteur_cm=?,
-                     validee_le=datetime('now','localtime') WHERE id=?""", (code, larg, haut, oid))
+            del tout
+        _copier_web(arch, lib, code, (2000, 800))
+        fiche["validee_le"] = datetime.now().strftime("%Y-%m-%d")
+        _ecrire_fiches(arch, fiche, d)
+        c.execute("""UPDATE oeuvres SET code=?, dossier=?, etat='validee', largeur_cm=?, hauteur_cm=?,
+                     validee_le=datetime('now','localtime') WHERE id=?""", (code, dossier, larg, haut, oid))
         res = _oeuvre(c, oid)
     shutil.move(str(config.WORK_DIR / f"oeuvre-{oid}"), str(config.TRASH_DIR / f"oeuvre-{oid}-brut"))
     return res
@@ -520,50 +547,69 @@ class Correction(BaseModel):
 
 @app.put("/api/oeuvres/{oid}/fiche")
 def corriger(oid: int, f: Correction):
-    """Corrige la fiche d'une œuvre enregistrée et réécrit les métadonnées de tous ses fichiers.
-    Le code ne change pas : c'est l'identifiant de l'œuvre, déjà sur les fichiers et le Drive."""
+    """Corrige la fiche d'une œuvre enregistrée : métadonnées de tous ses fichiers réécrites, dossier
+    et fichiers renommés si le titre, la date ou la série changent (et le Drive suit).
+    Le code ne change pas : c'est l'identifiant de l'œuvre."""
     with db.tx() as c:
         o = _oeuvre(c, oid)
         if o["etat"] != "validee":
             raise HTTPException(409, "Cette œuvre n'est pas encore enregistrée")
+        ancien_arch = _archive(o)
         c.execute("""UPDATE oeuvres SET titre=?, serie_id=?, annee=?, mois=?, vers=?, techniques=? WHERE id=?""",
                   ((f.titre or "").strip() or None, f.serie_id, f.annee, f.mois, int(f.vers),
                    json.dumps(f.techniques), oid))
         o = _oeuvre(c, oid)
         noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}
-    fiche = dict(o, techniques_noms=[noms[t] for t in o["techniques"] if t in noms])
+        fiche = dict(o, techniques_noms=[noms[t] for t in o["techniques"] if t in noms])
+        dossier, lib = rangement.dossier_relatif(fiche), rangement.libelle(fiche)
+        arch = config.ARCHIVE_DIR / dossier
+        if arch != ancien_arch:
+            if arch.exists():
+                raise HTTPException(409, "Une autre œuvre porte déjà ce nom dans les archives")
+            if ancien_arch.exists():
+                ancien_orig = rangement.trouver_original(ancien_arch)
+                if ancien_orig:
+                    rangement.renommer(ancien_arch, ancien_orig.stem, lib)
+                arch.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(ancien_arch), str(arch))
+                if ancien_arch.parent != config.ARCHIVE_DIR and not any(ancien_arch.parent.iterdir()):
+                    ancien_arch.parent.rmdir()
+                # même déplacement à refaire sur le Drive (voir deploy/envoi-drive.sh)
+                with open(config.DATA_DIR / "drive-deplacements.tsv", "a", encoding="utf-8") as fd:
+                    fd.write(f"{ancien_arch.relative_to(config.ARCHIVE_DIR).as_posix()}\t{dossier}\n")
+        c.execute("UPDATE oeuvres SET dossier=? WHERE id=?", (dossier, oid))
+        o["dossier"] = dossier
     d = metadonnees.description(fiche)
-    arch = config.ARCHIVE_DIR / o["code"]
     from PIL import Image
     n = len([p for p in o["parties"] if p["etat"] == "pret"])
-    for jpg in [arch / f"{o['code']}.jpg", *sorted((arch / "parties").glob("*.jpg"))]:
-        if not jpg.exists():
+    fichiers = [(rangement.trouver_original(arch), None)]
+    fichiers += [(chemin, num) for num, chemin in sorted(rangement.trouver_parties(arch).items())]
+    for jpg, num in fichiers:
+        if not jpg or not jpg.exists():
             continue
-        partie = ""
-        if jpg.parent.name == "parties":
-            num = jpg.stem.rsplit("-p", 1)[-1]
-            partie = f"partie {num} sur {n}"
+        partie = f"partie {num} sur {n}" if num else ""
         with Image.open(jpg) as im:
             dpi = int(round(im.info.get("dpi", (config.SCAN_DPI,))[0]))
         metadonnees.reecrire_jpeg(jpg, metadonnees.exif(d, dpi, partie).tobytes(),
                                   metadonnees.xmp(d, dpi, partie))
         # versions web : refaites depuis l'original (elles en dérivent)
-        base = jpg.stem
-        tailles = (2000, 800, imaging.VIGNETTE_PX) if jpg.parent == arch else (800, imaging.VIGNETTE_PX)
+        base = f"{o['code']}-p{num}" if num else o["code"]
+        tailles = (800, imaging.VIGNETTE_PX) if num else (2000, 800, imaging.VIGNETTE_PX)
         with Image.open(jpg) as im:
             im.load()
             for t in tailles:
                 v = im.copy(); v.thumbnail((t, t))
-                for dossier in (config.WEB_DIR, arch / "web"):
-                    dest = dossier / f"{base}-{t}.webp"
-                    tmp = dest.with_suffix(".tmp.webp")
-                    v.convert("RGB").save(tmp, "WEBP", quality=82, icc_profile=imaging._SRGB,
-                                          exif=metadonnees.exif(d, dpi, partie).tobytes(),
-                                          xmp=metadonnees.xmp(d, dpi, partie))
-                    tmp.replace(dest)
-    ancienne = json.loads((arch / "fiche.json").read_text()) if (arch / "fiche.json").exists() else {}
-    (arch / "fiche.json").write_text(json.dumps(dict(ancienne, **fiche, metadonnees=d), ensure_ascii=False,
-                                                indent=1, default=str))
+                dest = config.WEB_DIR / f"{base}-{t}.webp"
+                tmp = dest.with_suffix(".tmp.webp")
+                v.convert("RGB").save(tmp, "WEBP", quality=82, icc_profile=imaging._SRGB,
+                                      exif=metadonnees.exif(d, dpi, partie).tobytes(),
+                                      xmp=metadonnees.xmp(d, dpi, partie))
+                tmp.replace(dest)
+        _copier_web(arch, lib, base, (800,) if num else (2000, 800), num)
+    ancienne = {}
+    if (arch / rangement.FICHE_JSON).exists():
+        ancienne = json.loads((arch / rangement.FICHE_JSON).read_text())
+    _ecrire_fiches(arch, dict(ancienne, **fiche), d)
     return o
 
 
@@ -576,14 +622,14 @@ def zone(pid: int, x0: float, y0: float, x1: float, y1: float, largeur: int = 12
         p = c.execute("SELECT * FROM parties WHERE id=?", (pid,)).fetchone()
         if not p:
             raise HTTPException(404)
-        code = c.execute("SELECT code FROM oeuvres WHERE id=?", (p["oeuvre_id"],)).fetchone()["code"]
+        o = dict(c.execute("SELECT code, dossier FROM oeuvres WHERE id=?", (p["oeuvre_id"],)).fetchone())
+        code = o["code"]
     ctrl = json.loads(p["controles"])
     source = Path(p["fichier"]) if p["fichier"] else None
     cadrage = ctrl.get("_cadrage") or imaging.cadrage_vide()
     if code:  # après validation : l'original recadré est dans les archives
-        arch = config.ARCHIVE_DIR / code
-        cands = [arch / "parties" / f"{code}-p{p['numero']}.jpg", arch / f"{code}.jpg"]
-        source = next((x for x in cands if x.exists()), None)
+        arch = _archive(o)
+        source = rangement.trouver_parties(arch).get(p["numero"]) or rangement.trouver_original(arch)
         cadrage = imaging.cadrage_vide()
     if not source or not source.exists():
         raise HTTPException(404)

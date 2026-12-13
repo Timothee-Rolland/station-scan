@@ -88,7 +88,9 @@ def test_metadonnees_dans_les_fichiers(client, tmp_path):
                                           "techniques": [encre["id"]], "titre": "Marée & vent"}).json()
     client.post(f"/api/oeuvres/{o['id']}/scanner"); attendre(client, o["id"])
     code = client.post(f"/api/oeuvres/{o['id']}/valider").json()["code"]
-    for f in (tmp_path / "archives" / code / f"{code}.jpg", tmp_path / "web" / f"{code}-800.webp"):
+    dossier = tmp_path / "archives" / "Vives" / f"Marée & vent - vers 1998 ({code})"
+    assert (dossier / "Fiche.txt").read_text().startswith("Marée & vent")
+    for f in (dossier / f"Marée & vent - vers 1998 ({code}).jpg", tmp_path / "web" / f"{code}-800.webp"):
         with Image.open(f) as im:
             exif = im.getexif()
             utf8 = lambda v: v.encode("latin-1").decode("utf-8")  # EXIF écrit en UTF-8
@@ -171,10 +173,13 @@ def test_assemblage_leporello(client, tmp_path):
     asm = o["assemblage"]
     assert asm["fiable"], asm
     v = client.post(f"/api/oeuvres/{o['id']}/valider").json()
-    with Image.open(tmp_path / "archives" / v["code"] / f"{v['code']}.jpg") as im:
+    lib = f"Sans titre ({v['code']})"
+    arch = tmp_path / "archives" / "Sans série" / lib
+    with Image.open(arch / f"{lib}.jpg") as im:
         assert abs(im.width - 3000) < 15, im.size
-    assert (tmp_path / "archives" / v["code"] / "parties" / f"{v['code']}-p2.jpg").exists()
-    assert (tmp_path / "archives" / v["code"] / "web" / f"{v['code']}-800.webp").exists()
+    assert (arch / "Scans partiels" / f"{lib} - partie 2.jpg").exists()
+    assert (arch / "Versions web" / f"{lib} - 800 px.webp").exists()
+    assert (arch / "Versions web" / f"{lib} - partie 2 - 800 px.webp").exists()
     assert abs(v["largeur_cm"] - 3000 / 300 * 2.54) < 0.3
 
 
@@ -216,13 +221,20 @@ def test_correction_apres_validation(client, tmp_path):
     o = client.post("/api/oeuvres", json={"format": "a3", "titre": "Premier titre", "annee": 2020}).json()
     client.post(f"/api/oeuvres/{o['id']}/scanner"); attendre(client, o["id"])
     v = client.post(f"/api/oeuvres/{o['id']}/valider").json()
-    original = tmp_path / "archives" / v["code"] / f"{v['code']}.jpg"
+    original = tmp_path / "archives" / "Sans série" / f"Premier titre - 2020 ({v['code']})" / f"Premier titre - 2020 ({v['code']}).jpg"
+    assert original.exists()
     avant = original.read_bytes()
     with Image.open(original) as im:
         pixels_avant = im.tobytes()
     s = client.post("/api/series", json={"nom": "Marées"}).json()
     r = client.put(f"/api/oeuvres/{o['id']}/fiche", json={"titre": "Bon titre", "serie_id": s["id"], "annee": 2021})
     assert r.status_code == 200 and r.json()["code"] == v["code"]          # le code ne bouge pas
+    assert not original.parent.exists() and not original.parent.parent.exists()   # dossier déplacé
+    lib = f"Bon titre - 2021 ({v['code']})"
+    original = tmp_path / "archives" / "Marées" / lib / f"{lib}.jpg"
+    assert (original.parent / "Versions web" / f"{lib} - 2000 px.webp").exists()
+    assert "Bon titre" in (original.parent / "Fiche.txt").read_text()
+    assert (tmp_path / "drive-deplacements.tsv").read_text().strip().endswith(f"Marées/{lib}")
     with Image.open(original) as im:
         assert im.tobytes() == pixels_avant                                  # image intacte
         brut = im.info["xmp"]; brut = brut.decode() if isinstance(brut, bytes) else brut

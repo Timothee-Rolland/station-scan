@@ -116,6 +116,8 @@ def init() -> None:
                 c.execute("UPDATE series SET abrev=? WHERE id=?", (abreviation(c, r["nom"]), r["id"]))
         if "assemblage" not in cols:
             c.execute("ALTER TABLE oeuvres ADD COLUMN assemblage TEXT")
+        if "dossier" not in cols:   # chemin du dossier de l'œuvre dans les archives (Série/Code titre)
+            c.execute("ALTER TABLE oeuvres ADD COLUMN dossier TEXT")
         if c.execute("SELECT COUNT(*) FROM techniques").fetchone()[0] == 0:
             c.executemany(
                 "INSERT INTO techniques (nom, lettre, ordre) VALUES (?, ?, ?)",
