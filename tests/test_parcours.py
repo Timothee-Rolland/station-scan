@@ -292,3 +292,14 @@ def test_assemblage_economie_memoire(tmp_path):
         assert plein.size == attendu
         reduit, f = assemblage.assembler_fichiers(chemins, tailles, js, [1.0] * 3, sens, max_pixels=160_000)
         assert abs(f - 0.5) < 0.01 and abs(reduit.width - attendu[0] / 2) <= 2
+
+
+def test_bandes_sombres_coupees():
+    from PIL import Image, ImageDraw
+    from app import assemblage
+    img = Image.new("RGB", (3000, 1000), (20, 20, 20))
+    ImageDraw.Draw(img).rectangle((0, 150, 2999, 849), fill=(230, 225, 215))
+    ImageDraw.Draw(img).rectangle((100, 300, 400, 600), fill=(10, 10, 10))   # une forme sombre de l'œuvre
+    x0, y0, x1, y1 = assemblage.bords_sombres(img)
+    assert (x0, x1) == (0, 3000) and abs(y0 - 150) <= 2 and abs(y1 - 850) <= 2
+    assert assemblage.bords_sombres(img.transpose(Image.Transpose.TRANSPOSE), sens="bas")[0] in range(148, 153)

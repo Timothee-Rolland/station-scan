@@ -12,6 +12,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, UploadFile
@@ -376,6 +377,12 @@ def _invalider_assemblage(oid: int) -> None:
         c.execute("UPDATE oeuvres SET assemblage=NULL WHERE id=?", (oid,))
 
 
+def _sans_bandes_sombres(image, sens: str):
+    """Coupe, le long de l'œuvre assemblée, les bandes de fond sombre laissées par les parties."""
+    b = assemblage.bords_sombres(image, sens=sens)
+    return image if b == (0, 0, image.width, image.height) else image.crop(b)
+
+
 def _calculer_assemblage(oid: int) -> dict:
     """Raccord des parties sur les aperçus : rapide, sert à l'écran de vérification
     et donne les décalages reportés en pleine définition à la validation."""
@@ -391,6 +398,7 @@ def _calculer_assemblage(oid: int) -> dict:
                for a, p in zip(apercus, parties)]
     js = assemblage.analyser(apercus, sens)
     image = assemblage.assembler(apercus, js, [1.0] * len(apercus), sens)
+    image = _sans_bandes_sombres(image, sens)
     image.thumbnail((2400, 2400))
     chemin = config.WORK_DIR / f"oeuvre-{oid}" / "assemblage-apercu.jpg"
     imaging._jpeg(image, chemin, 82)
@@ -523,7 +531,7 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         js = [assemblage.Jointure(**j) for j in asm["jointures"]]
         tout, f = assemblage.assembler_fichiers(
             chemins, tailles, js, [ref] * len(chemins), o_brut["sens"],
-            max_pixels=120_000_000 if config.MEMOIRE_REDUITE else 600_000_000)
+            max_pixels=80_000_000 if config.MEMOIRE_REDUITE else 600_000_000)
         dpi = parties[0]["dpi"]
         larg = round(tout.width / (dpi * f) * 2.54, 1)
         haut = round(tout.height / (dpi * f) * 2.54, 1)

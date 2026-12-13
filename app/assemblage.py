@@ -58,14 +58,27 @@ def _bande(a: np.ndarray, h: int) -> np.ndarray:
 
 
 def trouver_jointure(gauche: Image.Image, droite: Image.Image) -> Jointure:
-    """Décalage de `droite` par rapport à `gauche` (même résolution, posées de gauche à droite)."""
+    """Décalage de `droite` par rapport à `gauche` (même résolution, posées de gauche à droite).
+    On cherche d'abord un recouvrement jusqu'à 60 % ; si rien de sûr, jusqu'à 75 puis 85 %
+    (chercher large d'emblée dégrade les raccords ordinaires)."""
+    best = _trouver_jointure(gauche, droite, CHEVAUCHEMENT_MAX)
+    for maxi in (0.75, 0.85):
+        if best.fiable:
+            break
+        autre = _trouver_jointure(gauche, droite, maxi)
+        if autre.score > best.score:
+            best = autre
+    return best
+
+
+def _trouver_jointure(gauche: Image.Image, droite: Image.Image, chevauchement_max: float) -> Jointure:
     A, B = _gris(gauche), _gris(droite)
     LA, LB = _lisse(gauche), _lisse(droite)   # pour juger la ressemblance
     # Le bord de chaque feuille (et son ombre) ne doit pas servir de repère : on l'efface
     m = max(3, int(min(A.shape + B.shape) * 0.015))
     for X in (A, B):
         X[:m] = 0; X[-m:] = 0; X[:, :m] = 0; X[:, -m:] = 0
-    S = int(min(A.shape[1], B.shape[1]) * CHEVAUCHEMENT_MAX)
+    S = int(min(A.shape[1], B.shape[1]) * chevauchement_max)
     H = max(A.shape[0], B.shape[0])
     a = _bande(A[:, -S:], H)
     b = _bande(B[:, :S], H)
@@ -192,3 +205,23 @@ def assembler_fichiers(chemins: list, tailles: list[tuple[int, int]], jointures:
         toile.paste(p, xy, masque)
         del p, masque
     return toile, f
+
+
+def bords_sombres(img: Image.Image, seuil: int = 60, part: float = 0.6,
+                  sens: str = "droite") -> tuple[int, int, int, int]:
+    """Boîte qui exclut les bandes sombres en haut et en bas (fond du scanner ouvert, doigts,
+    vêtements) : on retire les lignes où plus de `part` des pixels sont sombres."""
+    r = img.convert("L")
+    k = max(1, max(r.size) // 1500)
+    if k > 1:
+        r = r.reduce(k)
+    bas = sens == "bas"     # œuvre en hauteur : les bandes sont à gauche et à droite
+    sombre = (np.asarray(r) < seuil).mean(axis=0 if bas else 1)
+    claires = np.where(sombre < part)[0]
+    L = img.width if bas else img.height
+    if len(claires) == 0:
+        return (0, 0, img.width, img.height)
+    a, b = int(claires[0]) * k, min(L, (int(claires[-1]) + 1) * k)
+    if b - a < L * 0.3:      # presque tout serait coupé : on n'y touche pas
+        return (0, 0, img.width, img.height)
+    return (a, 0, b, img.height) if bas else (0, a, img.width, b)
