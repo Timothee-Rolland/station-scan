@@ -403,6 +403,16 @@ def enregistrer(img: Image.Image, dpi: int, p_original: Path, p_web_dir: Path, b
     tmp = p_original.with_suffix(".tmp.jpg")
     img.convert("RGB").save(tmp, "JPEG", quality=95, dpi=(dpi, dpi), subsampling=0, **meta)
     tmp.replace(p_original)
+    versions_web(img, p_web_dir, base, tailles, exif, xmp)
+
+
+def versions_web(img: Image.Image, p_web_dir: Path, base: str, tailles=(2000, 800, VIGNETTE_PX),
+                 exif=None, xmp: bytes = b"") -> None:
+    meta = {"icc_profile": _SRGB}
+    if exif is not None:
+        meta["exif"] = exif.tobytes()
+    if xmp:
+        meta["xmp"] = xmp
     for taille in tailles:
         r = min(1.0, taille / max(img.size))   # réduction directe : pas de copie pleine taille
         v = img.resize((max(1, round(img.width * r)), max(1, round(img.height * r))),

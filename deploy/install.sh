@@ -10,6 +10,8 @@ GIT_URL=${GIT_URL:-git@github.com:Timothee-Rolland/station-scan.git}
 apt-get update
 apt-get install -y python3-venv python3-dev git samba sane-utils sane-airscan \
                    restic rclone unattended-upgrades avahi-daemon sqlite3 curl libimage-exiftool-perl
+# libvips : assemblage des longs leporellos en pleine définition, par bandes (peu de mémoire)
+apt-get install -y libvips42t64 2>/dev/null || apt-get install -y libvips42
 
 id atelier >/dev/null 2>&1 || useradd --system --create-home --groups scanner atelier
 mkdir -p /srv/atelier /opt/station-scan

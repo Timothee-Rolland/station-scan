@@ -303,3 +303,29 @@ def test_bandes_sombres_coupees():
     x0, y0, x1, y1 = assemblage.bords_sombres(img)
     assert (x0, x1) == (0, 3000) and abs(y0 - 150) <= 2 and abs(y1 - 850) <= 2
     assert assemblage.bords_sombres(img.transpose(Image.Transpose.TRANSPOSE), sens="bas")[0] in range(148, 153)
+
+
+def test_assemblage_pleine_definition_tiff(tmp_path, monkeypatch):
+    """Au-delà de la limite du JPEG : TIFF sans perte en pleine définition + JPEG réduit."""
+    import numpy as np
+    from PIL import Image
+    from app import assemblage
+    monkeypatch.setattr(assemblage, "JPEG_MAX", 1000)
+    rng = np.random.default_rng(2)
+    for sens in ("droite", "bas"):
+        chemins, tailles = [], []
+        for i in range(3):
+            im = Image.fromarray((rng.random((400, 600, 3)) * 255).astype("uint8"))
+            if sens == "bas":
+                im = im.transpose(Image.Transpose.TRANSPOSE)
+            c = tmp_path / f"{sens}{i}.jpg"; im.save(c, quality=95); chemins.append(c); tailles.append(im.size)
+        js = [assemblage.Jointure(100, 0, 0.9)] * 2
+        tif, jpg = tmp_path / f"{sens}.tif", tmp_path / f"{sens}.jpg"
+        (W, H), f = assemblage.assembler_pleine_def(chemins, tailles, js, [1.0] * 3, sens, tif, jpg, 600,
+                                                    coupes=[(0.0, 1.0), (0.05, 0.95), (0.0, 1.0)])
+        long_ = 3 * 600 - 2 * 100
+        assert (W if sens == "droite" else H) == long_ and abs(f - 1000 / long_) < 1e-6
+        with Image.open(tif) as t:
+            assert t.size == (W, H) and round(t.info["dpi"][0]) == 600
+        with Image.open(jpg) as j:
+            assert max(j.size) == 1000

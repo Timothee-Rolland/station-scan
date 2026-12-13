@@ -377,12 +377,6 @@ def _invalider_assemblage(oid: int) -> None:
         c.execute("UPDATE oeuvres SET assemblage=NULL WHERE id=?", (oid,))
 
 
-def _sans_bandes_sombres(image, sens: str):
-    """Coupe, le long de l'œuvre assemblée, les bandes de fond sombre laissées par les parties."""
-    b = assemblage.bords_sombres(image, sens=sens)
-    return image if b == (0, 0, image.width, image.height) else image.crop(b)
-
-
 def _calculer_assemblage(oid: int) -> dict:
     """Raccord des parties sur les aperçus : rapide, sert à l'écran de vérification
     et donne les décalages reportés en pleine définition à la validation."""
@@ -396,9 +390,11 @@ def _calculer_assemblage(oid: int) -> dict:
     ref = parties[0]["largeur_px"] / apercus[0].width
     apercus = [a.resize((max(1, round(p["largeur_px"] / ref)), max(1, round(p["hauteur_px"] / ref))))
                for a, p in zip(apercus, parties)]
+    # bandes sombres (fond du scanner ouvert, doigts) coupées sur chaque partie, avant le raccord
+    coupes = assemblage.coupes_sombres(apercus, sens)
+    apercus = [a.crop(assemblage._boite_coupe(a.size, c, sens)) for a, c in zip(apercus, coupes)]
     js = assemblage.analyser(apercus, sens)
     image = assemblage.assembler(apercus, js, [1.0] * len(apercus), sens)
-    image = _sans_bandes_sombres(image, sens)
     image.thumbnail((2400, 2400))
     chemin = config.WORK_DIR / f"oeuvre-{oid}" / "assemblage-apercu.jpg"
     imaging._jpeg(image, chemin, 82)
@@ -406,7 +402,7 @@ def _calculer_assemblage(oid: int) -> dict:
            "douteuses": [i + 1 for i, j in enumerate(js) if not j.fiable],
            "recouvrements": assemblage.recouvrements_retenus(js),
            "largeurs_apercu": [a.width for a in apercus], "hauteurs_apercu": [a.height for a in apercus],
-           "apercu": str(chemin)}
+           "apercu": str(chemin), "coupes": coupes, "echelle": ref}
     with db.tx() as c:
         c.execute("UPDATE oeuvres SET assemblage=? WHERE id=?", (json.dumps(asm), oid))
     return asm
@@ -526,21 +522,40 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
             _copier_web(arch, lib, base, (800,), p["numero"])
             chemins.append(chemin); tailles.append(img.size)
             del img
-        # les aperçus ont été mis à l'échelle de la première partie
-        ref = parties[0]["largeur_px"] / asm["largeurs_apercu"][0]
+        # les aperçus ont été mis à l'échelle de la première partie (avant la coupe des bandes)
+        ref = asm.get("echelle") or parties[0]["largeur_px"] / asm["largeurs_apercu"][0]
         js = [assemblage.Jointure(**j) for j in asm["jointures"]]
-        tout, f = assemblage.assembler_fichiers(
-            chemins, tailles, js, [ref] * len(chemins), o_brut["sens"],
-            max_pixels=80_000_000 if config.MEMOIRE_REDUITE else 600_000_000)
+        coupes = [tuple(c) for c in asm.get("coupes") or []] or None
         dpi = parties[0]["dpi"]
-        larg = round(tout.width / (dpi * f) * 2.54, 1)
-        haut = round(tout.height / (dpi * f) * 2.54, 1)
-        dpi = max(1, round(dpi * f))   # l'œuvre entière peut être en définition réduite
-        fiche.update(largeur_cm=larg, hauteur_cm=haut)
-        d = metadonnees.description(fiche)
-        imaging.enregistrer(tout, dpi, rangement.original(arch, lib), config.WEB_DIR, code,
-                            exif=metadonnees.exif(d, dpi), xmp=metadonnees.xmp(d, dpi))
-        del tout
+        original = rangement.original(arch, lib)
+        plein = assemblage.assembler_pleine_def(
+            chemins, tailles, js, [ref] * len(chemins), o_brut["sens"],
+            original.with_suffix(".tif"), original, dpi,
+            xmp=metadonnees.xmp(d, dpi), icc=imaging._SRGB, coupes=coupes)
+        if plein:   # libvips : pleine définition, par bandes, quelques dizaines de Mo de mémoire
+            (W, H), f = plein
+            larg, haut = round(W / dpi * 2.54, 1), round(H / dpi * 2.54, 1)
+            fiche.update(largeur_cm=larg, hauteur_cm=haut)
+            d = metadonnees.description(fiche)
+            dpi_jpeg = max(1, round(dpi * f))
+            metadonnees.reecrire_jpeg(original, metadonnees.exif(d, dpi_jpeg).tobytes(),
+                                      metadonnees.xmp(d, dpi_jpeg))
+            petit = imaging._ouvrir(original, cote_min=2000)
+            imaging.versions_web(petit, config.WEB_DIR, code,
+                                 exif=metadonnees.exif(d, dpi_jpeg), xmp=metadonnees.xmp(d, dpi_jpeg))
+            del petit
+        else:      # sans libvips : Pillow, en définition réduite si trop grand pour la mémoire
+            tout, f = assemblage.assembler_fichiers(
+                chemins, tailles, js, [ref] * len(chemins), o_brut["sens"],
+                max_pixels=80_000_000 if config.MEMOIRE_REDUITE else 600_000_000, coupes=coupes)
+            larg = round(tout.width / (dpi * f) * 2.54, 1)
+            haut = round(tout.height / (dpi * f) * 2.54, 1)
+            dpi_r = max(1, round(dpi * f))
+            fiche.update(largeur_cm=larg, hauteur_cm=haut)
+            d = metadonnees.description(fiche)
+            imaging.enregistrer(tout, dpi_r, original, config.WEB_DIR, code,
+                                exif=metadonnees.exif(d, dpi_r), xmp=metadonnees.xmp(d, dpi_r))
+            del tout
     _copier_web(arch, lib, code, (2000, 800))
     fiche["validee_le"] = datetime.now().strftime("%Y-%m-%d")
     _ecrire_fiches(arch, fiche, d)

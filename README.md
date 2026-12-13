@@ -59,7 +59,10 @@ Le nom de l'artiste se règle par `STATION_ARTISTE`.
 - Œuvres en plusieurs scans : les parties (qui se chevauchent de 3 à 5 cm, de gauche à droite ou de
   haut en bas) sont raccordées automatiquement avec un fondu. Un raccord douteux est signalé et les
   parties sont alors posées côte à côte. L'image assemblée devient l'original ; chaque partie est
-  gardée dans le sous-dossier `Scans partiels/` de l'œuvre.
+  gardée dans le sous-dossier `Scans partiels/` de l'œuvre. L'assemblage se fait avec libvips, par bandes, en pleine
+  définition : au-delà de 65 000 px (limite du JPEG), l'œuvre entière est aussi enregistrée en TIFF sans perte,
+  et le JPEG est réduit pour la consultation. Les bandes sombres (capot ouvert, doigts) sont coupées sur
+  chaque partie, et la couture est un fondu court au milieu de la zone commune.
 
 ### Trois façons de recevoir le scan (`STATION_SCANNER`)
 
