@@ -95,7 +95,7 @@ def _par_points(gauche: Image.Image, droite: Image.Image) -> Jointure | None:
     # seulement les zones où le recouvrement peut se trouver : moins de calcul, moins de faux appariements
     la, lb = int(A.shape[1] * 0.9), int(B.shape[1] * 0.9)
     za, zb = A[:, A.shape[1] - la:], B[:, :lb]
-    sift = cv2.SIFT_create(nfeatures=4000)
+    sift = cv2.SIFT_create(nfeatures=10000, contrastThreshold=0.02)   # papier peu texturé
     ka, da = sift.detectAndCompute(za, None)
     kb, db = sift.detectAndCompute(zb, None)
     if da is None or db is None or len(ka) < 8 or len(kb) < 8:
@@ -113,10 +113,16 @@ def _par_points(gauche: Image.Image, droite: Image.Image) -> Jointure | None:
     n = int(inl.sum())
     echelle = float(np.hypot(M[0, 0], M[1, 0]))
     angle = float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))
-    tx, ty = float(M[0, 2]), float(M[1, 2])   # position du coin de `droite` dans `gauche`
-    rec, dy = int(round(A.shape[1] - tx)), int(round(ty))
+    tx, ty = float(M[0, 2]), float(M[1, 2])   # position du coin haut gauche de `droite` dans `gauche`
+    # Avec une page un peu de travers, le décalage à retenir est celui du milieu de la zone commune,
+    # pas celui du coin (sinon 3 à 5 mm d'écart sur la couture)
+    s = np.sin(np.radians(angle))
+    rec0 = A.shape[1] - tx
+    rec = int(round(rec0 + s * B.shape[0] / 2))
+    dy = int(round(ty + s * rec0 / 2))
+    dy_max = (2 * DY_MAX if n >= POINTS_MIN else DY_MAX) * max(A.shape[0], B.shape[0])
     plausible = (abs(echelle - 1) < 0.02 and abs(angle) < 3 and 10 <= rec < min(A.shape[1], B.shape[1])
-                 and abs(dy) <= DY_MAX * max(A.shape[0], B.shape[0]))
+                 and abs(dy) <= dy_max)
     if not plausible:
         return Jointure(0, 0, -1.0)
     return Jointure(rec, dy, _score_zone(gauche, droite, rec, dy), n, round(angle, 2))
