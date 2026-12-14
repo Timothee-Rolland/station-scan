@@ -468,7 +468,7 @@ def test_fusion_detouree(tmp_path, monkeypatch, sens):
     assert all(j.fiable for j in js), js
     js = [A._a_l_echelle(j, ref) for j in js]
     tr, boite, bilan = fusion.fusionner(chemins, cadres, [0.0] * 3, js, sens, tmp_path / "t")
-    assert all(b["blocs"] > 20 and b["ecart"] < 0.6 for b in bilan), bilan
+    assert all(b["blocs"] > 20 and b["ecart"] < 0.6 and b["saut"] < 0.5 and b["saut_max"] < 1.5 for b in bilan), bilan
     png, jpg = tmp_path / "x.png", tmp_path / "x.jpg"
     (W, H), f = fusion.ecrire(tr, boite, sens, png, jpg, 300)
     with Image.open(png) as im:

@@ -412,6 +412,38 @@ def _meler(A, ka, B, kb, xs) -> tuple[np.ndarray, np.ndarray]:
     return px, np.rint(k).astype(np.uint8)
 
 
+def controler(A, ka, B, kb, xs) -> dict:
+    """Décalage du dessin de part et d'autre de la couture, mesuré après coup : médiane, pire et
+    ligne du pire (px). Vide si rien n'est mesurable (papier nu)."""
+    import cv2
+    h, w = ka.shape
+    n, r, mesures = 48, 8, []
+    if w < 2 * n or h < 2 * (n + r):
+        return {}
+    ga, gb = cv2.cvtColor(A, cv2.COLOR_BGR2GRAY), cv2.cvtColor(B, cv2.COLOR_BGR2GRAY)
+    for y in range(n + r, h - n - r, n):
+        x = int(np.clip(xs[y], n + r, w - n - r)) if w >= 2 * (n + r) else 0
+        if not x or ka[y - n:y + n, x - n:x + n].min() < 255 or kb[y - n - r:y + n + r, x - n - r:x + n + r].min() < 255:
+            continue
+        t = ga[y - n:y + n, x - n:x + n]
+        if t.std() < 6:
+            continue
+        c = cv2.matchTemplate(gb[y - n - r:y + n + r, x - n - r:x + n + r], t, cv2.TM_CCOEFF_NORMED)
+        _, q, _, (u, v) = cv2.minMaxLoc(c)
+        if q > 0.85 and 0 < u < 2 * r and 0 < v < 2 * r:
+            mesures.append((float(np.hypot(u + _sommet(c[v, u - 1:u + 2]) - r, v + _sommet(c[v - 1:v + 2, u]) - r)), y))
+    if not mesures:
+        return {}
+    pire = max(mesures)
+    return {"saut": round(float(np.median([m for m, _ in mesures])), 2), "saut_max": round(pire[0], 2), "saut_y": pire[1]}
+
+
+def _sommet(c) -> float:
+    """Position du maximum, à mieux qu'un pixel, de trois valeurs autour d'un pic."""
+    d = float(c[0] - 2 * c[1] + c[2])
+    return 0.0 if d > -1e-9 else max(-0.5, min(0.5, 0.5 * float(c[0] - c[2]) / d))
+
+
 # ---------- assemblage ----------
 
 class _Tranches:
@@ -485,8 +517,11 @@ def fusionner(fichiers, cadres, angles, jointures, sens: str, dossier: Path,
                 for j in range(i + 1, n):
                     pos[j] = (pos[j][0] + dx, pos[j][1] + dy)
                 B, KB = page.bande(a, z, pos[i], haut, H)
-                px, k = _meler(A, KA, B, KB, couture(A, KA, B, KB))
+                xs = couture(A, KA, B, KB)
+                b.update(controler(A, KA, B, KB, xs))
+                px, k = _meler(A, KA, B, KB, xs)
                 tr.ajouter(pa[:, :a - x0].copy(), ka[:, :a - x0].copy())
+                b["x"], b["l"] = tr.x, z - a
                 tr.ajouter(px, k)
                 debut = z
                 bilans.append(dict(b, raccord=i))
@@ -507,6 +542,11 @@ def fusionner(fichiers, cadres, angles, jointures, sens: str, dossier: Path,
         if brut:
             sur_page(i, brut)
             brut.unlink()
+    for b in bilans:                              # positions dans l'image finale
+        if "x" in b:
+            b["x"] -= tr.boite[0]
+        if "saut_y" in b:
+            b["saut_y"] -= tr.boite[1]
     return tr.fichiers, tuple(tr.boite), bilans
 
 
