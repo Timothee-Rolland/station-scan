@@ -379,3 +379,25 @@ def test_echelle_et_papier_blanc():
     assert all(abs(j.echelle - 1) < 0.002 and j.score > 0.95 for j in js2), js2
     blanc = Image.new("RGB", (1200, 900), (245, 244, 240))
     assert not A.trouver_jointure(blanc, blanc.copy()).fiable
+
+
+def test_affinage_pleine_definition(tmp_path):
+    """Un écart de quelques pixels laissé par l'aperçu est mesuré et rattrapé en pleine définition."""
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageFilter
+    from app import affinage, assemblage as A
+    rng = np.random.default_rng(5)
+    grand = Image.fromarray((rng.random((150, 520, 3)) * 255).astype("uint8")).resize((5200, 1500), Image.Resampling.BICUBIC)
+    a, b = grand.crop((0, 0, 3000, 1500)), grand.crop((2000, 0, 5200, 1500))   # recouvrement 1000
+    ca, cb = tmp_path / "a.png", tmp_path / "b.png"
+    a.save(ca); b.save(cb)
+    j = A.Jointure(994, 4, 0.9, 100)            # raccord de l'aperçu, faux de 6 px et 4 px
+    res = affinage.affiner([ca, cb], [j], 1.0, "droite", None, [[497] * 1500], tmp_path / "t")
+    (pa, pb), _, bilan = res
+    assert bilan[0]["mesures"] >= 10
+    A_, B_ = cv2.imread(str(pa)), cv2.imread(str(pb))
+    # après ajustement, B placé selon le raccord de l'aperçu coïncide avec A au niveau de la couture
+    zone_b = B_[200:1300, 400:600].astype(float)
+    zone_a = A_[204:1304, 3000 - 994 + 400:3000 - 994 + 600].astype(float)
+    assert np.abs(zone_a - zone_b).mean() < 6

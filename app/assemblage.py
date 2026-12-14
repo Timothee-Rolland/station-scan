@@ -450,7 +450,9 @@ def angles_parties(jointures: list[Jointure], sens: str = "droite") -> list[floa
 def tourner_partie(img: Image.Image, angle: float, echelle: float = 1.0, fond=FOND) -> Image.Image:
     """Applique angles_parties() et echelles_parties() à une partie (cadre agrandi, coins remplis)."""
     if abs(angle) >= 0.02:
-        img = img.rotate(-angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=fond)
+        # cadre inchangé (pas d'agrandissement) : l'arrondi de l'agrandissement n'est pas le même sur
+        # l'aperçu et en pleine définition, et décalait les raccords de plusieurs pixels
+        img = img.rotate(-angle, resample=Image.Resampling.BICUBIC, expand=False, fillcolor=fond)
     if abs(echelle - 1) >= 1e-4:
         img = img.resize((max(1, round(img.width * echelle)), max(1, round(img.height * echelle))),
                          Image.Resampling.LANCZOS)

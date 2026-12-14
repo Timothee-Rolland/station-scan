@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import rangement, assemblage, config, db, imaging, metadonnees, scanner
+from . import rangement, affinage, assemblage, config, db, imaging, metadonnees, scanner
 
 log = logging.getLogger("station")
 STATIC = Path(__file__).parent / "static"
@@ -380,6 +380,9 @@ def _invalider_assemblage(oid: int) -> None:
         c.execute("UPDATE oeuvres SET assemblage=NULL WHERE id=?", (oid,))
 
 
+VERSION_ASSEMBLAGE = 4   # à changer quand le calcul des raccords change : on le refait à la validation
+
+
 def _calculer_assemblage(oid: int) -> dict:
     """Raccord des parties sur les aperçus : rapide, sert à l'écran de vérification
     et donne les décalages reportés en pleine définition à la validation."""
@@ -405,7 +408,9 @@ def _calculer_assemblage(oid: int) -> dict:
     angles, echelles = [0.0] * len(apercus), [1.0] * len(apercus)
     prets, coupes = preparer(apercus, angles, echelles)
     js = assemblage.analyser(prets, sens)
-    angles, echelles = assemblage.angles_parties(js, sens), assemblage.echelles_parties(js)
+    # la taille n'est pas corrigée page entière : le papier ne bouge que près des plis, ce que
+    # l'affinage en pleine définition rattrape localement (voir affinage.py)
+    angles = assemblage.angles_parties(js, sens)
     if any(abs(x) >= 0.02 for x in angles) or any(abs(e - 1) >= 1e-4 for e in echelles):
         prets, coupes = preparer(apercus, angles, echelles)   # deuxième passe sur les pages corrigées
         js = assemblage.analyser(prets, sens)
@@ -420,6 +425,7 @@ def _calculer_assemblage(oid: int) -> dict:
            "recouvrements": assemblage.recouvrements_retenus(js),
            "largeurs_apercu": [a.width for a in apercus], "hauteurs_apercu": [a.height for a in apercus],
            "apercu": str(chemin), "coupes": coupes, "echelle": ref, "angles": angles, "echelles": echelles,
+           "version": VERSION_ASSEMBLAGE,
            "coutures": traces}
     with db.tx() as c:
         c.execute("UPDATE oeuvres SET assemblage=? WHERE id=?", (json.dumps(asm), oid))
@@ -537,6 +543,8 @@ def _valider(oid: int):
     except BaseException:
         shutil.rmtree(arch, ignore_errors=True)
         raise
+    finally:
+        shutil.rmtree(config.DATA_DIR / "tmp" / f"assemblage-{oid}", ignore_errors=True)
     fiche = json.loads((final / rangement.FICHE_JSON).read_text())
     with db.tx() as c:
         c.execute("""UPDATE oeuvres SET code=?, dossier=?, etat='validee', largeur_cm=?, hauteur_cm=?,
@@ -567,7 +575,7 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         del img
     else:
         asm = json.loads(o_brut["assemblage"]) if o_brut["assemblage"] else None
-        if not asm or "echelles" not in asm:   # absent, ou calculé par une ancienne version
+        if not asm or asm.get("version") != VERSION_ASSEMBLAGE:   # absent, ou d'une ancienne version
             asm = _calculer_assemblage(oid)
         chemins, tailles = [], []
         for p in parties:   # une partie à la fois en mémoire : le Pi n'a que 1 Go
@@ -593,6 +601,15 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         coupes = [tuple(c) for c in asm.get("coupes") or []] or None
         dpi = parties[0]["dpi"]
         original = rangement.original(arch, lib)
+        # pages recadrées et raccords ajustés en pleine définition, dans des fichiers temporaires
+        tmp = config.DATA_DIR / "tmp" / f"assemblage-{oid}"
+        shutil.rmtree(tmp, ignore_errors=True)
+        aff = affinage.affiner(chemins, js, ref, o_brut["sens"], coupes, asm.get("coutures"), tmp,
+                               lambda texte: _etape(oid, texte))
+        if aff:
+            chemins, tailles, bilan = aff
+            coupes = None
+            log.info("Œuvre %s, ajustement des raccords : %s", oid, bilan)
         _etape(oid, "Assemblage en pleine définition")
         plein = assemblage.assembler_pleine_def(
             chemins, tailles, js, [ref] * len(chemins), o_brut["sens"],
