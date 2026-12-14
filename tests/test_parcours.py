@@ -201,6 +201,25 @@ def test_assemblage_leporello(client, tmp_path):
     assert origines[0].read_bytes() == (tmp_path / "p0.jpg").read_bytes()
     assert not list((tmp_path / "archives").rglob(".en-cours-*"))
     assert abs(v["largeur_cm"] - 3000 / 300 * 2.54) < 0.3
+    # refaire la fusion depuis les scans d'origine : l'ancienne est gardée, le code ne change pas
+    import time
+    assert [x for x in client.get("/api/catalogue").json() if x["id"] == v["id"]][0]["nb_parties"] == 3
+    r = client.post(f"/api/oeuvres/{v['id']}/refaire-fusion")
+    assert r.status_code == 200, r.text
+    for _ in range(300):
+        o = client.get(f"/api/oeuvres/{v['id']}").json()
+        if not o["enregistrement"]:
+            break
+        assert o["enregistrement"]["etat"] != "erreur", o["enregistrement"]
+        time.sleep(0.2)
+    assert o["code"] == v["code"] and o["etat"] == "validee"
+    anciens = list(arch.glob("Fusion précédente du *"))
+    assert len(anciens) == 1 and (anciens[0] / f"{lib}.jpg").exists()
+    assert (anciens[0] / "Scans partiels" / f"{lib} - partie 2.jpg").exists()
+    with Image.open(arch / f"{lib}.jpg") as im:
+        assert abs(im.width - 3000) < 15, im.size
+    assert (arch / "Fiche.txt").exists() and len(list((arch / "Scans d'origine").iterdir())) == 3
+    assert not list((tmp_path / "archives").rglob(".refonte-*"))
 
 
 def test_papier_blanc_sur_capot_blanc():

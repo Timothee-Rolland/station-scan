@@ -411,14 +411,16 @@ def _cadrage_leporello(p, sens: str) -> dict:
     return cad
 
 
-def _calculer_assemblage(oid: int) -> dict:
+def _calculer_assemblage(oid: int, parties=None) -> dict:
     """Raccord des parties sur les aperçus : rapide, sert à l'écran de vérification
-    et donne les décalages reportés en pleine définition à la validation."""
+    et donne les décalages reportés en pleine définition à la validation.
+    `parties` : pour refaire la fusion d'une œuvre validée, à partir de ses scans d'origine."""
     from PIL import Image
     with db.tx() as c:
         sens = c.execute("SELECT sens FROM oeuvres WHERE id=?", (oid,)).fetchone()["sens"]
-        parties = c.execute("SELECT * FROM parties WHERE oeuvre_id=? AND etat='pret' ORDER BY numero",
-                            (oid,)).fetchall()
+        if parties is None:
+            parties = c.execute("SELECT * FROM parties WHERE oeuvre_id=? AND etat='pret' ORDER BY numero",
+                                (oid,)).fetchall()
     # aperçus refaits depuis les scans bruts avec le cadrage élargi, tous à l'échelle de la
     # première page (une page décodée à la fois, en réduit)
     apercus, ref = [], None
@@ -456,6 +458,7 @@ def _calculer_assemblage(oid: int) -> dict:
     image = assemblage.assembler(apercus, js, [1.0] * len(apercus), sens, traces)
     image.thumbnail((2400, 2400))
     chemin = config.WORK_DIR / f"oeuvre-{oid}" / "assemblage-apercu.jpg"
+    chemin.parent.mkdir(parents=True, exist_ok=True)
     imaging._jpeg(image, chemin, 82)
     asm = {"jointures": [vars(j) for j in js], "fiable": all(j.fiable for j in js),
            "douteuses": [i + 1 for i, j in enumerate(js) if not j.fiable],
@@ -592,12 +595,13 @@ def _valider(oid: int):
     return res
 
 
-def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_brut, oid: int) -> None:
+def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_brut, oid: int,
+                    copier_origines: bool = True) -> None:
     """Remplit le dossier d'une œuvre : scans d'origine intacts, parties recadrées, œuvre entière,
     versions web et fiches. Une seule image en pleine définition en mémoire à la fois."""
     d = metadonnees.description(fiche)
     _etape(oid, "Copie des scans d'origine")
-    for p in parties:   # copies exactes des fichiers du scanner : ni recadrage, ni recompression
+    for p in (parties if copier_origines else []):   # copies exactes des fichiers du scanner : ni recadrage, ni recompression
         src = Path(p["fichier"])
         n = f" {p['numero']}" if len(parties) > 1 else ""
         dest = arch / rangement.ORIGINES / f"{lib} - scan d'origine{n}{src.suffix.lower()}"
@@ -613,7 +617,7 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
     else:
         asm = json.loads(o_brut["assemblage"]) if o_brut["assemblage"] else None
         if not asm or asm.get("version") != VERSION_ASSEMBLAGE:   # absent, ou d'une ancienne version
-            asm = _calculer_assemblage(oid)
+            asm = _calculer_assemblage(oid, parties)
         chemins, tailles = [], []
         for p in parties:   # une partie à la fois en mémoire : le Pi n'a que 1 Go
             _etape(oid, f"Scan {p['numero']} sur {len(parties)}")
@@ -678,8 +682,101 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
                                 exif=metadonnees.exif(d, dpi_r), xmp=metadonnees.xmp(d, dpi_r))
             del tout
     _copier_web(arch, lib, code, (2000, 800))
-    fiche["validee_le"] = datetime.now().strftime("%Y-%m-%d")
+    if not fiche.get("validee_le"):
+        fiche["validee_le"] = datetime.now().strftime("%Y-%m-%d")
     _ecrire_fiches(arch, fiche, d)
+
+
+def _origines(arch: Path, parties) -> list[Path]:
+    """Scans d'origine d'un leporello validé, dans l'ordre des parties."""
+    dossier = arch / rangement.ORIGINES
+    out = []
+    for p in parties:
+        trouves = sorted(dossier.glob(f"* - scan d'origine {p['numero']}.*"))
+        if len(trouves) != 1:
+            raise HTTPException(409, f"Scan d'origine {p['numero']} introuvable dans les archives")
+        out.append(trouves[0])
+    return out
+
+
+@app.post("/api/oeuvres/{oid}/refaire-fusion")
+def refaire_fusion(oid: int):
+    """Refait la fusion d'un leporello déjà validé, à partir de ses scans d'origine, avec le
+    calcul actuel. La fusion précédente est gardée dans un sous-dossier ; code et fiche ne changent pas."""
+    with db.tx() as c:
+        o = _oeuvre(c, oid)
+        if o["etat"] != "validee":
+            raise HTTPException(409, "Seule une œuvre enregistrée peut être refusionnée")
+        parties = c.execute("SELECT * FROM parties WHERE oeuvre_id=? AND etat='pret' ORDER BY numero",
+                            (oid,)).fetchall()
+    if len(parties) < 2:
+        raise HTTPException(409, "Cette œuvre n'est faite que d'un scan")
+    _origines(_archive(o), parties)   # vérifie avant de lancer
+    suivi = _enregistrements.get(oid)
+    if suivi and suivi["etat"] == "en_cours":
+        return lire(oid)
+    if not _verrou_validation.acquire(blocking=False):
+        raise HTTPException(409, "Une autre œuvre est en train d'être enregistrée, patiente un peu")
+    _enregistrements[oid] = {"etat": "en_cours", "etape": "Préparation", "debut": time.time()}
+
+    def travail():
+        try:
+            _refaire_fusion(oid)
+            _enregistrements.pop(oid, None)
+        except HTTPException as e:
+            _enregistrements[oid] = {"etat": "erreur", "message": e.detail}
+        except Exception as e:   # noqa: BLE001
+            log.exception("Nouvelle fusion de l'œuvre %s impossible", oid)
+            _enregistrements[oid] = {"etat": "erreur", "message": f"La fusion a échoué ({e})"}
+        finally:
+            _verrou_validation.release()
+            _rendre_memoire()
+
+    threading.Thread(target=travail, name=f"refusion-{oid}", daemon=True).start()
+    return lire(oid)
+
+
+def _refaire_fusion(oid: int) -> None:
+    with db.tx() as c:
+        o = _oeuvre(c, oid)
+        parties = [dict(p) for p in c.execute(
+            "SELECT * FROM parties WHERE oeuvre_id=? AND etat='pret' ORDER BY numero", (oid,))]
+        sens = c.execute("SELECT sens FROM oeuvres WHERE id=?", (oid,)).fetchone()["sens"]
+    final = _archive(o)
+    fiche = json.loads((final / rangement.FICHE_JSON).read_text())
+    fiche.pop("metadonnees", None)
+    lib = rangement.libelle(fiche)
+    for p, f in zip(parties, _origines(final, parties)):
+        p["fichier"] = str(f)
+    neuf = final.parent / f".refonte-{final.name}"
+    shutil.rmtree(neuf, ignore_errors=True)
+    neuf.mkdir(parents=True)
+    try:
+        _ecrire_archive(neuf, lib, o["code"], fiche, parties, {"sens": sens, "assemblage": None}, oid,
+                        copier_origines=False)
+        # l'ancienne fusion part dans un sous-dossier, la nouvelle prend sa place
+        _etape(oid, "Rangement")
+        ancien = final / f"Fusion précédente du {datetime.now():%Y-%m-%d %Hh%M}"
+        ancien.mkdir()
+        for e in list(final.iterdir()):
+            if e.name == rangement.ORIGINES or e.name.startswith("Fusion précédente"):
+                continue
+            if e.name == rangement.FICHE_JSON:
+                shutil.copy2(e, ancien / e.name)
+                continue
+            shutil.move(str(e), str(ancien / e.name))
+        for e in list(neuf.iterdir()):
+            cible = final / e.name
+            if cible.exists():
+                shutil.rmtree(cible) if cible.is_dir() else cible.unlink()
+            shutil.move(str(e), str(cible))
+    finally:
+        shutil.rmtree(neuf, ignore_errors=True)
+        shutil.rmtree(config.DATA_DIR / "tmp" / f"assemblage-{oid}", ignore_errors=True)
+    fiche = json.loads((final / rangement.FICHE_JSON).read_text())
+    with db.tx() as c:
+        c.execute("UPDATE oeuvres SET largeur_cm=?, hauteur_cm=? WHERE id=?",
+                  (fiche["largeur_cm"], fiche["hauteur_cm"], oid))
 
 
 @app.post("/api/oeuvres/{oid}/annuler")
@@ -714,6 +811,8 @@ def catalogue(limite: int = 60, q: str = ""):
                     continue
             if len(out) >= limite:
                 break
+            d["nb_parties"] = c.execute("SELECT COUNT(*) FROM parties WHERE oeuvre_id=? AND etat='pret'",
+                                        (d["id"],)).fetchone()[0]
             d["vignette"] = f"/media/web/{d['code']}-{imaging.VIGNETTE_PX}.webp"
             d["image"] = f"/media/web/{d['code']}-2000.webp"
             d.pop("assemblage", None)

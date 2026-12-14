@@ -82,6 +82,34 @@
       correction = o; fiche = nouvelleFiche(o); fiche.titre = o.titre || "";
       $("mode-serie").hidden = true; dessinerFiche(); afficher("fiche");
     };
+    // leporello : refaire l'assemblage avec le calcul actuel, depuis les scans d'origine
+    var r = $("btn-refusion");
+    r.hidden = !(o.nb_parties > 1);
+    r.disabled = false; r.textContent = "↻ Refaire la fusion";
+    r.onclick = function () {
+      confirmer("Refaire la fusion des " + o.nb_parties + " scans ? Cela prend plusieurs minutes. " +
+                "L'ancienne fusion est gardée dans le dossier de l'œuvre.", function () {
+        r.disabled = true; r.textContent = "Fusion…";
+        function suivre(x) {
+          var e = x.enregistrement;
+          if (e && e.etat === "erreur") { r.disabled = false; r.textContent = "↻ Refaire la fusion"; alerte(new Error(e.message)); return; }
+          if (!e) {
+            r.textContent = "✓ Fusion refaite";
+            var bust = "?v=" + Date.now();
+            $("oeuvre-image").src = o.image + bust;
+            return;
+          }
+          var m = Math.floor(e.duree / 60), sec = ("0" + (e.duree % 60)).slice(-2);
+          r.textContent = (e.etape || "Fusion") + "… " + m + ":" + sec;
+          setTimeout(function () {
+            api("GET", "/api/oeuvres/" + o.id).then(suivre, function () { suivre(x); });
+          }, 3000);
+        }
+        api("POST", "/api/oeuvres/" + o.id + "/refaire-fusion").then(suivre).catch(function (err) {
+          r.disabled = false; r.textContent = "↻ Refaire la fusion"; alerte(err);
+        });
+      });
+    };
   }
   var minuteurRecherche = null;
   function chercher() {
