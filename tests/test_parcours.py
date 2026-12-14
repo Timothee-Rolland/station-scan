@@ -409,6 +409,38 @@ def test_detourage_bord_ondule_peinture_sombre_et_doigt():
     assert abs(np.median(c.gauche[600:2000]) - 120) < 3 and abs(np.median(c.droite[600:2000]) - 3479) < 3
 
 
+def test_couverture_noire_enlevee_sans_la_peinture_sombre():
+    """Carnet : la couverture gris neutre autour du papier disparaît, pas la peinture presque noire."""
+    import numpy as np
+    from app import detourage
+    W, H, l = 4000, 2400, 40
+    papier = _peinture(W - 600, 1600)
+    papier[:, :12] = papier[:12] = 245
+    papier[-300:, 1200:2200] = (40, 62, 44)                # peinture sombre large, au ras du bord bas
+    scan = np.full((H, W, 3), 5, np.uint8)
+    scan[300 - l:1900 + l, 600 - l:] = 48                 # couverture
+    scan[300:1900, 600:] = papier
+    c = detourage.contour(scan)
+    assert c is not None and c.couverture
+    assert np.abs(c.haut[1000:-300] - 300).max() < 4
+    assert np.abs(c.gauche[700:1500] - 600).max() < 4      # hors des coins, suivis moins finement
+    bas = c.bas[1000:-300]
+    assert np.abs(bas - 1900).max() < 8, (bas.min(), bas.max())
+
+
+def test_main_contre_la_vitre():
+    """Une main qui cache le côté droit jusqu'au bord de la vitre : le bord du papier est quand même suivi."""
+    import numpy as np
+    from app import detourage
+    W, H = 3600, 2400
+    scan = np.full((H, W, 3), 5, np.uint8)
+    scan[700:1250, 3000:] = (176, 124, 100)
+    scan[300:1900, :3200] = _peinture(3200, 1600)
+    c = detourage.contour(scan)
+    assert c is not None and "droite" in c.visibles
+    assert np.abs(np.r_[c.droite[400:650], c.droite[1600:1800]] - 3200).max() < 4
+
+
 def test_pas_de_detourage_sur_capot_blanc():
     import numpy as np
     from app import detourage

@@ -20,6 +20,7 @@ import numpy as np
 log = logging.getLogger("station")
 
 SEUIL = 24          # fond noir du scanner : 3 à 8, poussières et bruit jusqu'à 20
+TEINTE_COUVERTURE = 7  # écart de couleur d'une couverture noire (une peinture sombre est teintée)
 TEINTE = 12         # écart entre couleurs au-delà duquel un pixel sombre est de la peinture
 REDUIT = 4          # première passe sur une image 4 fois plus petite
 IGNORE = 12         # px au bord du scan (liseré clair du capteur)
@@ -146,8 +147,9 @@ def _droite_robuste(v: np.ndarray, tol: float) -> tuple[np.ndarray, float]:
     return np.polyval(P, np.arange(len(v))).astype(np.float32), max(0, meilleur) / len(xs)
 
 
-def _grossier(petit: np.ndarray, cote: str, strict: bool, k: float):
-    """Bord approché (px de l'image réduite) : (courbe, part sûre, dépasse de la vitre ?, doigts)."""
+def _grossier(petit: np.ndarray, cote: str, strict: bool, k: float, mains=None):
+    """Bord approché (px de l'image réduite) : (courbe, part sûre, dépasse de la vitre ?, doigts).
+    `mains` : doigts déjà repérés par le premier passage (le passage strict confond peinture et doigts)."""
     v = _vue(petit, cote)
     h = v.shape[0] // 2
     e = max(1, round(IGNORE / k))
@@ -157,17 +159,20 @@ def _grossier(petit: np.ndarray, cote: str, strict: bool, k: float):
         return None, 0.0, False, None
     if (r[vus] <= max(1, 8 / k)).mean() > 0.4:
         return None, 1.0, True, None
+    colle = r <= max(1, 8 / k)      # une main posée contre la vitre : elle ne doit pas attirer la droite
     r += e
-    droite, _ = _droite_robuste(r, 40 / k)
+    droite, _ = _droite_robuste(np.where(colle, np.nan, r) if colle.mean() > 0.05 else r, 40 / k)
     sur = np.abs(r - droite) < 70 / k
     if sur.sum() < 10:
         return None, 0.0, False, None
-    doigts = np.zeros(len(r), bool)
-    if not strict:      # bosse vers le dehors : un doigt, même large d'un pouce (les plis font ± 20 px)
+    # bosse vers le dehors : un doigt, même large d'un pouce (les plis font ± 20 px)
+    if mains is None:
         ecart = np.where(sur, r - droite, np.nan)
         bosse = ecart < _combler(_mediane(ecart, round(3000 / k), 16)) - 25 / k
         doigts = bosse | (r < droite - 70 / k)
-        sur &= ~bosse
+    else:
+        doigts = bosse = mains
+    sur &= ~bosse
     c = _mediane(np.where(sur, r, np.nan), round(120 / k), 2)
     return _combler(c), float((sur | doigts)[vus].mean()), False, doigts
 
@@ -185,9 +190,9 @@ def _fin(img: np.ndarray, cote: str, courbe: np.ndarray, strict: bool, bouts, do
     Z = v[np.clip(lig, 0, H - 1), np.arange(W)[:, None]]     # un profil de ~150 px par colonne
     Z[lig < IGNORE] = 0
     g = Z.max(-1)
-    doigt = np.zeros(W, bool)
+    doigt = cv2.dilate(doigts.astype(np.uint8)[None], np.ones((1, 121), np.uint8))[0] > 0
     if strict:
-        clair = _clair(Z, True)
+        clair = _clair(Z, True) | ((g > 40) & (g - Z.min(-1) >= 14))
         seuil = np.full(W, 95, np.float32)
     else:
         dehors = np.median(g[:, 5:30], axis=1)               # 80 à 55 px au-dehors : noir, sauf doigts
@@ -218,12 +223,19 @@ def _fin(img: np.ndarray, cote: str, courbe: np.ndarray, strict: bool, bouts, do
         noir2 &= idx[None] <= k[:, None]
         k2 = n - 1 - noir2[:, ::-1].argmax(1)
         loin = bon & noir2.any(1) & (k - k2 >= 5)
+        # … sauf si elle est gris neutre : c'est un liseré de couverture ou d'ombre, à enlever
+        cumul = np.cumsum(np.pad((g - Z.min(-1)).astype(np.float32), ((0, 0), (1, 0))), axis=1)
+        teinte = (cumul[x, k] - cumul[x, np.minimum(k2 + 1, k)]) / np.maximum(k - k2 - 1, 1)
+        teinte = _combler(_mediane(np.where(loin, teinte, np.nan), 61, 2))
+        loin &= ~(teinte <= TEINTE_COUVERTURE)
         k = np.where(loin, k2, k)
         seuil = np.where(loin, 30, seuil)
     a, b = g[x, k].astype(np.float32), g[x, k - 1].astype(np.float32)
     sous = np.where(a > b, np.clip((a - seuil) / np.maximum(a - b, 1), 0, 1), 0)
     o = (y0 - R + k - sous).astype(np.float32)
     o[~bon | doigt] = np.nan
+    if strict:                                   # le bord prévu fait foi là où la peinture est sombre
+        o[np.abs(o - courbe) > 14] = np.nan
 
     gauche, droite = bouts                       # bouts visibles de la feuille : coins arrondis suivis
     coin = np.zeros(W, bool)
@@ -234,7 +246,9 @@ def _fin(img: np.ndarray, cote: str, courbe: np.ndarray, strict: bool, bouts, do
             continue
         coin[a0:b0] = True
         haut = max(IGNORE, int(y0[a0:b0].min()) - 60)
-        r = _premier(_clair(v[haut:haut + 520, a0:b0], strict), 24) + haut
+        coupe = v[haut:haut + 520, a0:b0]
+        m = coupe.max(-1)
+        r = _premier(_clair(coupe, strict) | (strict & (m > 40) & (m - coupe.min(-1) >= 14)), 24) + haut
         proche = (r > o[a0:b0] + 6) | np.isnan(o[a0:b0])
         o[a0:b0] = np.where(proche & ~doigt[a0:b0] & (r - y0[a0:b0] < 400), r, o[a0:b0])
     if np.isnan(o).all():
@@ -301,39 +315,35 @@ def contour(img: np.ndarray, taille: tuple[int, int] | None = None, exact: bool 
             return None                                   # ni bord trouvé, ni papier jusqu'à la vitre
     if not visibles:
         return None                                       # capot clair : pas de fond noir
-    # couverture noire d'un carnet : une bande régulière, gris neutre, entre le fond et le papier
-    couverture = False
+    # couverture noire d'un carnet : une bande gris neutre, de largeur presque constante, entre le fond
+    # et le papier. Sa largeur est mesurée là où elle est nette et prolongée ailleurs : une peinture très
+    # sombre forme la même bande, mais teintée ou bien plus large.
+    couvertures = {}
     for c in visibles:
-        st = _grossier(petit, c, True, k)
-        if st[0] is None:
+        simple, strict = grossiers[c], _grossier(petit, c, True, k, grossiers[c][3])
+        if strict[0] is None:
             continue
-        ecart = (st[0] - grossiers[c][0]) * k
-        bande = np.flatnonzero((ecart > 15) & (ecart < 110))
-        if len(bande) < 0.2 * len(ecart):
-            continue
-        milieu = np.rint((st[0] + grossiers[c][0]) / 2).astype(int)[bande]
+        ecart = (strict[0] - simple[0]) * k
+        bande = np.flatnonzero((ecart > 15) & (ecart < 110) & ~simple[3])
+        milieu = np.rint((strict[0] + simple[0]) / 2).astype(int)[bande]
         px = _vue(petit, c)[np.clip(milieu, 0, None), bande].astype(np.int16)
-        neutre = float(np.median(px.max(-1) - px.min(-1)))
-        if neutre <= 10:
-            couverture = True
-    if couverture:
-        for c in visibles:
-            s = _grossier(petit, c, True, k)
-            if s[0] is not None:
-                grossiers[c] = s
+        neutre = bande[(px.max(-1) - px.min(-1)) <= TEINTE_COUVERTURE]
+        if len(neutre) < 0.03 * len(ecart):
+            continue
+        largeur = np.where(np.abs(ecart) <= 15, np.maximum(ecart, 0), np.nan)
+        largeur[neutre] = ecart[neutre]
+        largeur[simple[3]] = np.nan
+        couvertures[c] = _combler(_mediane(largeur, round(700 / k), 4))
     if any(grossiers[c][1] < 0.55 for c in visibles):
         log.info("détourage : bord de la feuille pas sûr (%s)",
                  {c: round(grossiers[c][1], 2) for c in visibles})
         return None
 
-    def agrandir(c):
+    def agrandir(c, v):
         n = W if c in ("haut", "bas") else H
-        v = grossiers[c][0]
         return np.interp((np.arange(n) + 0.5) / k - 0.5, np.arange(len(v)), v).astype(np.float32) * k
 
-    cotes = {}
-    for c in visibles:
-        cotes[c] = agrandir(c)
+    cotes = {c: agrandir(c, grossiers[c][0]) for c in visibles}
     if exact and taille is None:
         milieu = {c: float(np.median(v)) for c, v in cotes.items()}
         def bouts(c):
@@ -344,9 +354,15 @@ def contour(img: np.ndarray, taille: tuple[int, int] | None = None, exact: bool 
             d = grossiers[c][3]
             n = W if c in ("haut", "bas") else H
             return d[np.clip((np.arange(n) / k).astype(int), 0, len(d) - 1)]
-        cotes = {c: _fin(img, c, v, couverture, bouts(c), doigts(c)) for c, v in cotes.items()}
+        calcul = lambda c, v, strict: _fin(img, c, v, strict, bouts(c), doigts(c))
     else:
-        cotes = {c: v + k / 2 for c, v in cotes.items()}
+        calcul = lambda c, v, strict: v + k / 2
+    fins = {c: calcul(c, v, False) for c, v in cotes.items()}
+    for c, largeur in couvertures.items():
+        l = agrandir(c, largeur / k)
+        part = cv2.GaussianBlur((l > 8).astype(np.float32)[None], (0, 0), 25)[0]
+        fins[c] = fins[c] * (1 - part) + calcul(c, cotes[c] + l, True) * part
+    cotes = fins
     limites = {}
     for c in COTES:
         n, autre = (W, H) if c in ("haut", "bas") else (H, W)
@@ -354,4 +370,4 @@ def contour(img: np.ndarray, taille: tuple[int, int] | None = None, exact: bool 
         if v is None:
             v = np.full(n, IGNORE, np.float32)
         limites[c] = v if c in ("haut", "gauche") else autre - 1 - v
-    return Contour(**limites, visibles=tuple(visibles), couverture=couverture)
+    return Contour(**limites, visibles=tuple(visibles), couverture=bool(couvertures))
