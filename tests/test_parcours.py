@@ -345,3 +345,18 @@ def test_assemblage_pleine_definition_tiff(tmp_path, monkeypatch):
             assert t.size == (W, H) and round(t.info["dpi"][0]) == 600
         with Image.open(jpg) as j:
             assert max(j.size) == 1000
+
+
+def test_pages_de_travers_remises_paralleles():
+    """Une page posée de 0,6° de travers est remise parallèle aux autres avant le raccord."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    from app import assemblage as A
+    rng = np.random.default_rng(3)
+    grand = Image.fromarray((rng.random((900, 3000, 3)) * 255).astype("uint8")).filter(ImageFilter.GaussianBlur(2))
+    parties = [grand.crop((0, 0, 1200, 900)),
+               grand.crop((900, 0, 2100, 900)).rotate(0.6, resample=Image.Resampling.BICUBIC, fillcolor=A.FOND),
+               grand.crop((1800, 0, 3000, 900))]
+    angles = A.angles_parties(A.analyser(parties))
+    js = A.analyser([A.tourner_partie(p, a) for p, a in zip(parties, angles)])
+    assert all(j.fiable and abs(j.angle) < 0.05 and j.score > 0.95 for j in js), js

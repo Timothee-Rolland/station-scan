@@ -399,3 +399,23 @@ def coupes_sombres(apercus: list[Image.Image], sens: str) -> list[tuple[float, f
         x0, y0, x1, y1 = bords_sombres(a, sens=sens)
         res.append((x0 / a.width, x1 / a.width) if sens == "bas" else (y0 / a.height, y1 / a.height))
     return res
+
+
+def angles_parties(jointures: list[Jointure], sens: str = "droite") -> list[float]:
+    """Rotation à appliquer à chaque partie (degrés, sens d'OpenCV : positif = horaire à l'écran)
+    pour qu'elles soient parallèles entre elles : une page posée de 0,5° de travers décale sinon
+    la couture de plusieurs millimètres d'un bout à l'autre. Les angles relatifs mesurés par
+    l'appariement sont cumulés, puis centrés pour que l'ensemble reste droit en moyenne."""
+    cumul = [0.0]
+    for j in jointures:
+        rel = j.angle if j.points >= POINTS_MIN else 0.0
+        cumul.append(cumul[-1] + (-rel if sens == "bas" else rel))
+    moy = sum(cumul) / len(cumul)
+    return [round(c - moy, 3) for c in cumul]
+
+
+def tourner_partie(img: Image.Image, angle: float) -> Image.Image:
+    """Applique angles_parties() à une partie (cadre agrandi, coins remplis du fond clair)."""
+    if abs(angle) < 0.02:
+        return img
+    return img.rotate(-angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=FOND)

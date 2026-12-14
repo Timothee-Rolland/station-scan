@@ -393,10 +393,20 @@ def _calculer_assemblage(oid: int) -> dict:
     ref = parties[0]["largeur_px"] / apercus[0].width
     apercus = [a.resize((max(1, round(p["largeur_px"] / ref)), max(1, round(p["hauteur_px"] / ref))))
                for a, p in zip(apercus, parties)]
-    # bandes sombres (fond du scanner ouvert, doigts) coupées sur chaque partie, avant le raccord
-    coupes = assemblage.coupes_sombres(apercus, sens)
-    apercus = [a.crop(assemblage._boite_coupe(a.size, c, sens)) for a, c in zip(apercus, coupes)]
-    js = assemblage.analyser(apercus, sens)
+    def preparer(imgs, angles):
+        """Pages remises parallèles, puis bandes sombres (fond du scanner ouvert, doigts) coupées."""
+        imgs = [assemblage.tourner_partie(a, ang) for a, ang in zip(imgs, angles)]
+        cps = assemblage.coupes_sombres(imgs, sens)
+        return [a.crop(assemblage._boite_coupe(a.size, c, sens)) for a, c in zip(imgs, cps)], cps
+
+    angles = [0.0] * len(apercus)
+    prets, coupes = preparer(apercus, angles)
+    js = assemblage.analyser(prets, sens)
+    angles = assemblage.angles_parties(js, sens)
+    if any(abs(x) >= 0.02 for x in angles):   # deuxième passe sur les pages redressées
+        prets, coupes = preparer(apercus, angles)
+        js = assemblage.analyser(prets, sens)
+    apercus = prets
     image = assemblage.assembler(apercus, js, [1.0] * len(apercus), sens)
     image.thumbnail((2400, 2400))
     chemin = config.WORK_DIR / f"oeuvre-{oid}" / "assemblage-apercu.jpg"
@@ -405,7 +415,7 @@ def _calculer_assemblage(oid: int) -> dict:
            "douteuses": [i + 1 for i, j in enumerate(js) if not j.fiable],
            "recouvrements": assemblage.recouvrements_retenus(js),
            "largeurs_apercu": [a.width for a in apercus], "hauteurs_apercu": [a.height for a in apercus],
-           "apercu": str(chemin), "coupes": coupes, "echelle": ref}
+           "apercu": str(chemin), "coupes": coupes, "echelle": ref, "angles": angles}
     with db.tx() as c:
         c.execute("UPDATE oeuvres SET assemblage=? WHERE id=?", (json.dumps(asm), oid))
     return asm
@@ -552,13 +562,15 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         del img
     else:
         asm = json.loads(o_brut["assemblage"]) if o_brut["assemblage"] else None
-        if not asm or "coupes" not in asm:   # absent, ou calculé par une ancienne version
+        if not asm or "angles" not in asm:   # absent, ou calculé par une ancienne version
             asm = _calculer_assemblage(oid)
         chemins, tailles = [], []
         for p in parties:   # une partie à la fois en mémoire : le Pi n'a que 1 Go
             _etape(oid, f"Scan {p['numero']} sur {len(parties)}")
             ctrl = json.loads(p["controles"])
             img = imaging.recadrer(Path(p["fichier"]), ctrl["_cadrage"])
+            angle = (asm.get("angles") or [0.0] * len(parties))[parties.index(p)]
+            img = assemblage.tourner_partie(img, angle)   # parallèle aux autres parties
             partie = f"partie {p['numero']} sur {len(parties)}"
             base = f"{code}-p{p['numero']}"
             chemin = rangement.partie(arch, lib, p["numero"])
