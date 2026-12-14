@@ -307,28 +307,6 @@ def test_extraire_equivaut_a_appliquer():
             assert ecart < 4, (quarts, angle, ecart)
 
 
-def test_assemblage_economie_memoire(tmp_path):
-    """Assemblage depuis les fichiers, une partie à la fois, et réduit s'il est trop grand."""
-    import numpy as np
-    from PIL import Image
-    from app import assemblage
-    rng = np.random.default_rng(1)
-    for sens in ("droite", "bas"):
-        chemins, tailles = [], []
-        for i in range(3):
-            im = Image.fromarray((rng.random((400, 600, 3)) * 255).astype("uint8"))
-            if sens == "bas":
-                im = im.transpose(Image.Transpose.TRANSPOSE)
-            c = tmp_path / f"{sens}{i}.png"; im.save(c); chemins.append(c); tailles.append(im.size)
-        js = [assemblage.Jointure(100, 0, 0.9)] * 2
-        plein, f = assemblage.assembler_fichiers(chemins, tailles, js, [1.0] * 3, sens)
-        assert f == 1.0
-        attendu = (1600, 400) if sens == "droite" else (400, 1600)
-        assert plein.size == attendu
-        reduit, f = assemblage.assembler_fichiers(chemins, tailles, js, [1.0] * 3, sens, max_pixels=160_000)
-        assert abs(f - 0.5) < 0.01 and abs(reduit.width - attendu[0] / 2) <= 2
-
-
 def test_bandes_sombres_coupees():
     from PIL import Image, ImageDraw
     from app import assemblage
@@ -338,32 +316,6 @@ def test_bandes_sombres_coupees():
     x0, y0, x1, y1 = assemblage.bords_sombres(img)
     assert (x0, x1) == (0, 3000) and abs(y0 - 150) <= 2 and abs(y1 - 850) <= 2
     assert assemblage.bords_sombres(img.transpose(Image.Transpose.TRANSPOSE), sens="bas")[0] in range(148, 153)
-
-
-def test_assemblage_pleine_definition_tiff(tmp_path, monkeypatch):
-    """Au-delà de la limite du JPEG : TIFF sans perte en pleine définition + JPEG réduit."""
-    import numpy as np
-    from PIL import Image
-    from app import assemblage
-    monkeypatch.setattr(assemblage, "JPEG_MAX", 1000)
-    rng = np.random.default_rng(2)
-    for sens in ("droite", "bas"):
-        chemins, tailles = [], []
-        for i in range(3):
-            im = Image.fromarray((rng.random((400, 600, 3)) * 255).astype("uint8"))
-            if sens == "bas":
-                im = im.transpose(Image.Transpose.TRANSPOSE)
-            c = tmp_path / f"{sens}{i}.jpg"; im.save(c, quality=95); chemins.append(c); tailles.append(im.size)
-        js = [assemblage.Jointure(100, 0, 0.9)] * 2
-        tif, jpg = tmp_path / f"{sens}.tif", tmp_path / f"{sens}.jpg"
-        (W, H), f = assemblage.assembler_pleine_def(chemins, tailles, js, [1.0] * 3, sens, tif, jpg, 600,
-                                                    coupes=[(0.0, 1.0), (0.05, 0.95), (0.0, 1.0)])
-        long_ = 3 * 600 - 2 * 100
-        assert (W if sens == "droite" else H) == long_ and abs(f - 1000 / long_) < 1e-6
-        with Image.open(tif) as t:
-            assert t.size == (W, H) and round(t.info["dpi"][0]) == 600
-        with Image.open(jpg) as j:
-            assert max(j.size) == 1000
 
 
 def test_pages_de_travers_remises_paralleles():
@@ -400,23 +352,174 @@ def test_echelle_et_papier_blanc():
     assert not A.trouver_jointure(blanc, blanc.copy()).fiable
 
 
-def test_affinage_pleine_definition(tmp_path):
-    """Un écart de quelques pixels laissé par l'aperçu est mesuré et rattrapé en pleine définition."""
+# ---------- détourage et fusion en pleine définition ----------
+
+def _peinture(w, h, graine=5, cases=30):
+    """Peinture colorée à grands motifs, avec une large bande presque noire qui touche le bord bas."""
+    import numpy as np
+    from PIL import Image
+    rng = np.random.default_rng(graine)
+    a = (60 + rng.random((h // cases + 1, w // cases + 1, 3)) * 190).astype("uint8")
+    im = np.asarray(Image.fromarray(a).resize((w, h), Image.Resampling.BICUBIC)).copy()
+    im[h - 90:, w // 4: w // 2] = (22, 34, 26)         # vert très sombre, jusqu'au ras du papier
+    return im
+
+
+def _sur_capot_ouvert(papier, marge=180, onde=14, doigt=True, gauche=True, droite=True, biais=0.0):
+    """Le papier sur le fond noir du scanner, bords haut et bas ondulés, un doigt en bas.
+    Renvoie (scan, bord du haut, bord du bas) en px du scan."""
+    import numpy as np
+    from PIL import Image
+    rng = np.random.default_rng(9)
+    h, w = papier.shape[:2]
+    H = h + 2 * marge
+    scan = np.clip(rng.normal(5, 1.5, (H, w, 3)), 0, 12).astype("uint8")
+    x = np.arange(w)
+    haut = marge + onde * np.sin(x / 260) + biais * x
+    bas = marge + h - 2 * onde + onde * np.sin(x / 340 + 1) + biais * x
+    y = np.arange(H)[:, None]
+    dedans = (y >= haut[None]) & (y <= bas[None])
+    corps = np.zeros_like(scan); corps[marge - onde:marge - onde + h] = papier[:H - marge + onde]
+    if biais or onde:
+        corps[:marge - onde] = papier[0]; corps[marge - onde + h:] = papier[-1]
+    if doigt:
+        d = ((x - w * 0.7) / 130.0) ** 2 + ((y - (bas.mean() + 40)) / 150.0) ** 2 < 1
+        scan[d] = (176, 124, 100)
+    scan[dedans] = corps[dedans]
+    for ouvert, tranche in ((gauche, slice(0, 120)), (droite, slice(w - 120, w))):
+        if ouvert:
+            scan[:, tranche] = 5
+    return Image.fromarray(scan), haut, bas
+
+
+def test_detourage_bord_ondule_peinture_sombre_et_doigt():
+    import numpy as np
+    from app import detourage
+    scan, haut, bas = _sur_capot_ouvert(_peinture(3600, 2400))
+    c = detourage.contour(np.asarray(scan)[..., ::-1])
+    assert c is not None and set(c.visibles) == {"haut", "bas", "gauche", "droite"} and not c.couverture
+    x = np.arange(200, 3400)
+    eh, eb = c.haut[x] - haut[x], bas[x] - c.bas[x]
+    doigt = np.abs(x - 3600 * 0.7) < 220
+    assert np.percentile(np.abs(eh), 99) < 4, np.percentile(np.abs(eh), 99)
+    assert np.percentile(np.abs(eb[~doigt]), 99) < 4              # peinture sombre comprise
+    sombre = (x > 950) & (x < 1750)
+    assert eb[sombre].max() < 4                                    # rien de mangé dans la bande sombre
+    assert np.abs(eb[doigt]).max() < 12                            # le doigt ne compte pas comme du papier
+    assert abs(np.median(c.gauche[600:2000]) - 120) < 3 and abs(np.median(c.droite[600:2000]) - 3479) < 3
+
+
+def test_pas_de_detourage_sur_capot_blanc():
+    import numpy as np
+    from app import detourage
+    scan = np.full((1500, 2000, 3), 246, "uint8")
+    scan[200:1300, 300:1700] = _peinture(1400, 1100)
+    assert detourage.contour(scan) is None
+
+
+def test_bord_doux_sans_noir_du_scanner():
+    """Le bord passe de 0 à 1 en pente douce, et la couleur y vient du papier, jamais du fond noir."""
+    import numpy as np
+    from app import detourage
+    W, H = 400, 300
+    c = detourage.Contour(np.full(W, 50., "float32"), np.full(W, 250., "float32"),
+                          np.full(H, 40., "float32"), np.full(H, 360., "float32"), detourage.COTES)
+    y = np.arange(40, 70, dtype="float32")
+    a = c.alpha(np.full_like(y, 200), y)
+    assert a[0] == 0 and a[-1] == 1 and (np.diff(a) >= 0).all()
+    assert 3 <= ((a > 0) & (a < 1)).sum() <= 6
+    _, ry = c.rentrer(np.full_like(y, 200), y)
+    assert ry.min() >= 50 + detourage.BORD_COULEUR_PX
+
+
+def _scans_leporello(tmp_path, sens="droite", deforme=True):
+    """Trois scans d'une même peinture, recouvrements différents, papier un peu déformé d'un scan à l'autre."""
     import cv2
     import numpy as np
-    from PIL import Image, ImageFilter
-    from app import affinage, assemblage as A
-    rng = np.random.default_rng(5)
-    grand = Image.fromarray((rng.random((150, 520, 3)) * 255).astype("uint8")).resize((5200, 1500), Image.Resampling.BICUBIC)
-    a, b = grand.crop((0, 0, 3000, 1500)), grand.crop((2000, 0, 5200, 1500))   # recouvrement 1000
-    ca, cb = tmp_path / "a.png", tmp_path / "b.png"
-    a.save(ca); b.save(cb)
-    j = A.Jointure(994, 4, 0.9, 100)            # raccord de l'aperçu, faux de 6 px et 4 px
-    res = affinage.affiner([ca, cb], [j], 1.0, "droite", None, [[497] * 1500], tmp_path / "t")
-    (pa, pb), _, bilan = res
-    assert bilan[0]["mesures"] >= 10
-    A_, B_ = cv2.imread(str(pa)), cv2.imread(str(pb))
-    # après ajustement, B placé selon le raccord de l'aperçu coïncide avec A au niveau de la couture
-    zone_b = B_[200:1300, 400:600].astype(float)
-    zone_a = A_[204:1304, 3000 - 994 + 400:3000 - 994 + 600].astype(float)
-    assert np.abs(zone_a - zone_b).mean() < 6
+    from PIL import Image
+    grand, _, _ = _sur_capot_ouvert(_peinture(6000, 1500), doigt=False)
+    a = np.asarray(grand)
+    H = a.shape[0]
+    chemins = []
+    for i, (x0, x1, dy) in enumerate(((0, 2600, 0), (2000, 4400, 9), (3900, 6000, -6))):
+        X, Y = np.meshgrid(np.arange(x1 - x0, dtype="float32"), np.arange(H, dtype="float32"))
+        onde = 4 * np.sin(Y / 300 + i) if deforme and i else 0
+        s = cv2.remap(a, X + x0 + onde, Y + dy, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        im = Image.fromarray(s)
+        if sens == "bas":
+            im = im.transpose(Image.Transpose.TRANSPOSE)
+        chemins.append(tmp_path / f"{sens}-{i}.png"); im.save(chemins[-1], dpi=(300, 300))
+    return chemins, a
+
+
+@pytest.mark.parametrize("sens", ["droite", "bas"])
+def test_fusion_detouree(tmp_path, monkeypatch, sens):
+    """Raccords déformés rattrapés, fond transparent, aucun trou, JPEG réduit au-delà de sa limite."""
+    import numpy as np
+    from PIL import Image
+    from app import assemblage as A, fusion
+    monkeypatch.setattr(A, "JPEG_MAX", 3000)
+    chemins, vrai = _scans_leporello(tmp_path, sens)
+    apercus, cadres, ref = [], [], None
+    for c in chemins:
+        a, cad, ref = fusion.apercu(c, {"quarts": 0, "angle": 0, "boite": [0, 0, 1, 1]}, False, sens, ref)
+        apercus.append(a); cadres.append(cad)
+    js = A.analyser(apercus, sens)
+    assert all(j.fiable for j in js), js
+    js = [A._a_l_echelle(j, ref) for j in js]
+    tr, boite, bilan = fusion.fusionner(chemins, cadres, [0.0] * 3, js, sens, tmp_path / "t")
+    assert all(b["blocs"] > 20 and b["ecart"] < 0.6 for b in bilan), bilan
+    png, jpg = tmp_path / "x.png", tmp_path / "x.jpg"
+    (W, H), f = fusion.ecrire(tr, boite, sens, png, jpg, 300)
+    with Image.open(png) as im:
+        assert im.mode == "RGBA" and im.size == (W, H) and round(im.info["dpi"][0]) == 300
+        z = np.asarray(im)
+    with Image.open(jpg) as im:
+        assert max(im.size) == 3000 and im.getpixel((1, 1)) >= (250, 250, 250)
+    if sens == "bas":
+        z = z.transpose(1, 0, 2)
+    assert abs(z.shape[1] - 5760) < 12, z.shape                  # 6000 moins les deux bandes noires
+    assert (z[..., :3][z[..., 3] == 0] == 0).all()
+    milieu = z[100:-100, 20:-20, 3]
+    assert milieu.min() == 255                                      # pas de trou, coutures comprises
+    clair = z[..., :3][z[..., 3] > 250].max(1) > 18
+    assert clair.mean() > 0.9999                                    # pas de noir du scanner gardé
+
+
+def test_metadonnees_png(tmp_path):
+    from PIL import Image
+    from app import imaging, metadonnees
+    f = tmp_path / "a.png"
+    im = Image.new("RGBA", (60, 40), (200, 30, 90, 128)); im.save(f)
+    d = metadonnees.description({"code": "A-1", "titre": "Marée", "techniques_noms": []})
+    for titre in ("Marée", "Vent"):                                # deux fois : remplace, n'ajoute pas
+        d["titre"] = titre
+        metadonnees.reecrire_png(f, metadonnees.exif(d, 600).tobytes(), metadonnees.xmp(d, 600), imaging._SRGB, 600)
+    with Image.open(f) as r:
+        r.load()
+        assert list(r.getdata()) == list(im.getdata()) and r.info["icc_profile"] == imaging._SRGB
+        assert round(r.info["dpi"][0]) == 600 and "Vent" in str(r.info["xmp"]) and "Marée" not in str(r.info["xmp"])
+        assert r.getexif()[0x0131] == "Station de scan atelier"
+    assert f.read_bytes().count(b"eXIf") == 1
+
+
+def test_oeuvre_simple_detouree(client, tmp_path):
+    """Une seule feuille sur capot ouvert : PNG transparent et JPEG blanc, suivis par la correction de fiche."""
+    from PIL import Image
+    scan, _, _ = _sur_capot_ouvert(_peinture(2400, 1600))
+    o = client.post("/api/oeuvres", json={"format": "a3", "titre": "Feuille"}).json()
+    o = _deposer(client, o["id"], scan, tmp_path)
+    v = valider(client, o["id"])
+    arch = tmp_path / "archives" / "Sans série" / f"Feuille ({v['code']})"
+    with Image.open(arch / f"Feuille ({v['code']}).png") as im:
+        assert im.mode == "RGBA" and abs(im.width - 2160) < 12 and im.getpixel((1, 1))[3] == 0
+        assert im.getpixel((im.width // 2, im.height // 2))[3] == 255
+        assert abs(v["largeur_cm"] - im.width / 300 * 2.54) < 0.1
+    with Image.open(tmp_path / "web" / f"{v['code']}-800.webp") as im:
+        assert im.mode == "RGBA"
+    r = client.put(f"/api/oeuvres/{o['id']}/fiche", json={"titre": "Autre"})
+    assert r.status_code == 200
+    arch = tmp_path / "archives" / "Sans série" / f"Autre ({v['code']})"
+    with Image.open(arch / f"Autre ({v['code']}).png") as im:
+        im.load(); assert "Autre" in str(im.info["xmp"]) and im.info.get("icc_profile")
+    assert (arch / f"Autre ({v['code']}).jpg").exists()

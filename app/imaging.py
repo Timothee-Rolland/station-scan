@@ -290,6 +290,14 @@ def _ouvrir(source: Path, cote_min: int | None = None) -> Image.Image:
     return img.convert("RGB") if img.mode not in ("RGB", "L") else img
 
 
+def taille_brute(fichier: Path) -> tuple[int, int]:
+    """Taille d'un scan, orientation EXIF comprise, sans le décoder."""
+    with Image.open(fichier) as img:
+        w, h = img.size
+        o = img.getexif().get(0x0112, 1)
+    return (h, w) if o in (5, 6, 7, 8) else (w, h)
+
+
 # ---------- géométrie sans tout tourner : on ne travaille que sur la zone utile ----------
 
 def _geometrie(w: int, h: int, cadrage: dict):
@@ -408,6 +416,7 @@ def enregistrer(img: Image.Image, dpi: int, p_original: Path, p_web_dir: Path, b
 
 def versions_web(img: Image.Image, p_web_dir: Path, base: str, tailles=(2000, 800, VIGNETTE_PX),
                  exif=None, xmp: bytes = b"") -> None:
+    """Versions WebP ; une image détourée (RVBA) garde sa transparence."""
     meta = {"icc_profile": _SRGB}
     if exif is not None:
         meta["exif"] = exif.tobytes()
@@ -419,7 +428,7 @@ def versions_web(img: Image.Image, p_web_dir: Path, base: str, tailles=(2000, 80
                        Image.Resampling.LANCZOS, reducing_gap=3.0)
         dest = p_web_dir / f"{base}-{taille}.webp"
         t = dest.with_suffix(".tmp.webp")
-        v.convert("RGB").save(t, "WEBP", quality=82, **meta)
+        (v if v.mode == "RGBA" else v.convert("RGB")).save(t, "WEBP", quality=82, **meta)
         t.replace(dest)
 
 

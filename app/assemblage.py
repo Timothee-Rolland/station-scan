@@ -2,13 +2,11 @@
 
 Un scanner ne déforme pas l'image : entre deux parties voisines, il n'y a qu'un décalage à trouver
 dans la zone commune. On le cherche par corrélation de phase sur les aperçus (≈ 200 dpi, rapide),
-puis on le reporte en pleine définition. Les parties sont raccordées avec un fondu sur la jointure.
+puis fusion.py l'affine et fusionne les scans en pleine définition.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageFilter
@@ -271,49 +269,6 @@ def assembler(images: list[Image.Image], jointures: list[Jointure], echelles: li
     return out.transpose(Image.Transpose.TRANSPOSE) if sens == "bas" else out
 
 
-def assembler_fichiers(chemins: list, tailles: list[tuple[int, int]], jointures: list[Jointure],
-                       echelles: list[float], sens: str = "droite",
-                       max_pixels: int = 400_000_000, coupes: list | None = None) -> tuple[Image.Image, float]:
-    """Comme assembler(), mais à partir des parties déjà enregistrées sur disque, chargées une par une :
-    une seule partie en mémoire à la fois, plus la toile. Si l'œuvre entière dépasse `max_pixels`
-    (ou la limite du JPEG), elle est assemblée à une définition réduite (facteur renvoyé) ;
-    les parties, elles, restent en pleine définition dans « Scans partiels »."""
-    from .imaging import _ouvrir
-    coupes = coupes or [(0.0, 1.0)] * len(chemins)
-    tailles = [_coupee(t, c, sens) for t, c in zip(tailles, coupes)]
-    horiz = [(h, w) if sens == "bas" else (w, h) for w, h in tailles]
-    js = [_a_l_echelle(j, echelles[i + 1])
-          for i, j in enumerate(jointures)]
-    pos = positions(horiz, js)
-    recs = recouvrements_retenus(js)
-    W = max(x + w for (w, _), (x, _) in zip(horiz, pos))
-    H = max(y + h for (_, h), (_, y) in zip(horiz, pos))
-    f = min(1.0, (max_pixels / (W * H)) ** 0.5, 65000 / max(W, H))
-    taille = (round(W * f), round(H * f))
-    toile = Image.new("RGB", (taille[1], taille[0]) if sens == "bas" else taille, FOND)
-    for i, (chemin, (w, h), (x, y)) in enumerate(zip(chemins, horiz, pos)):
-        cible = (max(1, round(w * f)), max(1, round(h * f)))
-        p = _ouvrir(chemin, cote_min=max(cible))
-        p = p.crop(_boite_coupe(p.size, coupes[i], sens))
-        if sens == "bas":
-            p = p.transpose(Image.Transpose.TRANSPOSE)
-        if p.size != cible:
-            p = p.resize(cible, Image.Resampling.LANCZOS)
-        p = p.convert("RGB")
-        rec = round(recs[i - 1] * f) if i > 0 else 0
-        masque = None
-        if rec > 0:
-            masque = Image.fromarray(np.tile(rampe(rec, cible[0]), (cible[1], 1)), "L")
-        xy = (round(x * f), round(y * f))
-        if sens == "bas":   # on revient au sens vertical pour coller, sans retourner toute la toile
-            p = p.transpose(Image.Transpose.TRANSPOSE)
-            masque = masque.transpose(Image.Transpose.TRANSPOSE) if masque else None
-            xy = (xy[1], xy[0])
-        toile.paste(p, xy, masque)
-        del p, masque
-    return toile, f
-
-
 def bords_sombres(img: Image.Image, seuil: int = 60, part: float = 0.6,
                   sens: str = "droite") -> tuple[int, int, int, int]:
     """Boîte qui exclut les bandes sombres en haut et en bas (fond du scanner ouvert, doigts,
@@ -334,83 +289,6 @@ def bords_sombres(img: Image.Image, seuil: int = 60, part: float = 0.6,
     return (a, 0, b, img.height) if bas else (0, a, img.width, b)
 
 
-def assembler_pleine_def(chemins: list, tailles: list[tuple[int, int]], jointures: list[Jointure],
-                         echelles: list[float], sens: str, p_tiff, p_jpeg, dpi: int,
-                         xmp: bytes = b"", icc: bytes = b"", coupes: list | None = None,
-                         coutures_: list | None = None, tailles_apercu: list | None = None) -> tuple[tuple[int, int], float] | None:
-    """Assemble en pleine définition avec libvips, qui travaille par bandes : quelques dizaines de Mo
-    de mémoire, même pour un leporello de plusieurs mètres. Écrit un TIFF sans perte en pleine
-    définition (seulement si l'œuvre dépasse la limite du JPEG) et un JPEG, réduit si besoin.
-    Renvoie ((largeur, hauteur) pleine définition, facteur du JPEG), ou None sans libvips."""
-    try:
-        import pyvips
-    except (ImportError, OSError):
-        return None
-    pyvips.cache_set_max_mem(32 * 1024 * 1024)
-    coupes = coupes or [(0.0, 1.0)] * len(chemins)
-    tailles = [_coupee(t, c, sens) for t, c in zip(tailles, coupes)]
-    horiz = [(h, w) if sens == "bas" else (w, h) for w, h in tailles]
-    js = [_a_l_echelle(j, echelles[i + 1])
-          for i, j in enumerate(jointures)]
-    pos = positions(horiz, js)
-    recs = recouvrements_retenus(js)
-    W = max(x + w for (w, _), (x, _) in zip(horiz, pos))
-    H = max(y + h for (_, h), (_, y) in zip(horiz, pos))
-    if sens == "bas":
-        W, H = H, W
-    toile = (pyvips.Image.black(W, H, bands=3) + list(FOND)).cast("uchar")
-    for i, (chemin, (x, y)) in enumerate(zip(chemins, pos)):
-        p = pyvips.Image.new_from_file(str(chemin), access="sequential")   # sans fichier temporaire
-        x0, y0, x1, y1 = _boite_coupe((p.width, p.height), coupes[i], sens)
-        p = p.crop(x0, y0, x1 - x0, y1 - y0)
-        if p.bands > 3:
-            p = p.extract_band(0, n=3)
-        elif p.bands == 1:
-            p = p.bandjoin([p, p])
-        if sens == "bas":
-            x, y = y, x
-        rec = recs[i - 1] if i > 0 else 0
-        if i > 0 and coutures_ and tailles_apercu:
-            # couture tracée sur l'aperçu, agrandie à la pleine définition, bord adouci (~16 px)
-            wa, ha = tailles_apercu[i]
-            if sens == "bas":
-                wa, ha = ha, wa
-            m = masque_couture(coutures_[i - 1], wa, ha)
-            masque = pyvips.Image.new_from_memory(m.tobytes(), wa, ha, 1, "uchar")
-            if sens == "bas":
-                masque = masque.rot90().flip("horizontal")      # transposition
-            masque = masque.resize(p.width / masque.width, vscale=p.height / masque.height, kernel="linear")
-            masque = masque.embed(0, 0, p.width, p.height, extend="copy").gaussblur(6).cast("uchar")
-        else:
-            long_ = p.height if sens == "bas" else p.width
-            ligne = pyvips.Image.new_from_memory(rampe(rec, long_).tobytes(), long_, 1, 1, "uchar")
-            masque = (ligne.rot90().replicate(p.width, 1) if sens == "bas"
-                      else ligne.replicate(1, p.height))   # fondu court, au milieu de la zone commune
-        p = p.embed(x, y, W, H, extend="black")
-        masque = masque.embed(x, y, W, H, extend="black")
-        toile = masque.ifthenelse(p, toile, blend=True)
-    toile = toile.copy(xres=dpi / 25.4, yres=dpi / 25.4)
-    if icc:
-        toile.set_type(pyvips.GValue.blob_type, "icc-profile-data", icc)
-    if xmp:
-        toile.set_type(pyvips.GValue.blob_type, "xmp-data", xmp)
-    res = dpi / 25.4
-    f = min(1.0, JPEG_MAX / max(W, H))
-    if f < 1:
-        tmp = str(p_tiff) + ".tmp.tif"
-        toile.tiffsave(tmp, compression="deflate", predictor="horizontal", tile=True, bigtiff=True,
-                       xres=res, yres=res)
-        Path(tmp).replace(p_tiff)
-        source = pyvips.Image.new_from_file(str(p_tiff), access="sequential")
-        jpeg = source.resize(f).copy(xres=res * f, yres=res * f)
-    else:
-        jpeg = toile
-    tmp = str(p_jpeg) + ".tmp.jpg"
-    jpeg.jpegsave(tmp, Q=95, subsample_mode="off")   # (optimize_coding ferait tout tenir en mémoire)
-    Path(tmp).replace(p_jpeg)
-    return (W, H), f
-
-
 def _boite_coupe(taille: tuple[int, int], coupe, sens: str) -> tuple[int, int, int, int]:
     """Boîte d'une partie sans ses bandes sombres : `coupe` = fractions gardées en travers de l'œuvre."""
     w, h = taille
@@ -418,11 +296,6 @@ def _boite_coupe(taille: tuple[int, int], coupe, sens: str) -> tuple[int, int, i
     if sens == "bas":
         return (round(a * w), 0, max(round(a * w) + 1, round(b * w)), h)
     return (0, round(a * h), w, max(round(a * h) + 1, round(b * h)))
-
-
-def _coupee(taille, coupe, sens):
-    x0, y0, x1, y1 = _boite_coupe(taille, coupe, sens)
-    return (x1 - x0, y1 - y0)
 
 
 def coupes_sombres(apercus: list[Image.Image], sens: str) -> list[tuple[float, float]]:

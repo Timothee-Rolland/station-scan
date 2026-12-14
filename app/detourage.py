@@ -1,0 +1,357 @@
+"""Détourage : le contour exact du papier sur un scan à fond noir (capot ouvert ou feuille noire).
+
+Le bord d'une feuille n'est ni droit ni parallèle : il ondule, fait une pointe à chaque pli, et la
+peinture le touche souvent. Un recadrage droit mange donc du dessin d'un côté et laisse du noir de
+l'autre. Ici chaque côté est suivi colonne par colonne, sur le scan brut, puis nettoyé :
+  - doigts qui tiennent la feuille, poussières : colonnes ignorées, bord interpolé ;
+  - peinture presque noire au ras du bord : encoche rebouchée si ce n'est pas du fond ;
+  - couverture noire d'un carnet autour de la feuille : exclue, coins arrondis suivis.
+
+Un contour tient en quatre courbes (en px du scan brut) : pas de masque pleine page en mémoire.
+Sans fond noir (capot blanc), ou si un côté n'est pas sûr, `contour` renvoie None : l'appelant
+garde alors le cadrage rectangulaire."""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+
+import numpy as np
+
+log = logging.getLogger("station")
+
+SEUIL = 24          # fond noir du scanner : 3 à 8, poussières et bruit jusqu'à 20
+TEINTE = 12         # écart entre couleurs au-delà duquel un pixel sombre est de la peinture
+REDUIT = 4          # première passe sur une image 4 fois plus petite
+IGNORE = 12         # px au bord du scan (liseré clair du capteur)
+BORD_RETRAIT_PX = 1.0     # le bord de l'image est pris à cette distance à l'intérieur du papier
+BORD_FONDU_PX = 5.0       # largeur de l'adouci semi-transparent, centré sur ce bord
+BORD_COULEUR_PX = 4.0     # plus près du bord, la couleur est reprise à cette distance dans le papier :
+                          # jamais de noir du scanner dans l'adouci
+COTES = ("haut", "bas", "gauche", "droite")
+
+
+@dataclass
+class Contour:
+    """Bords du papier : haut[x], bas[x], gauche[y], droite[y] ; `visibles` : côtés où le bord de la
+    feuille est sur le scan (les autres dépassent de la vitre)."""
+    haut: np.ndarray
+    bas: np.ndarray
+    gauche: np.ndarray
+    droite: np.ndarray
+    visibles: tuple
+    couverture: bool = False
+
+    def alpha(self, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        """Opacité (0 à 1) aux points (x, y) du scan brut : adoucie au bord de la feuille, en pente
+        douce (aucun effet là où le papier dépasse de la vitre, le raccord s'en charge)."""
+        xi = np.clip(np.rint(x), 0, len(self.haut) - 1).astype(np.int32)
+        yi = np.clip(np.rint(y), 0, len(self.gauche) - 1).astype(np.int32)
+        d = np.minimum(y - self.haut[xi], self.bas[xi] - y)
+        np.minimum(d, x - self.gauche[yi], out=d)
+        np.minimum(d, self.droite[yi] - x, out=d)
+        u = np.clip((d - BORD_RETRAIT_PX) / BORD_FONDU_PX + 0.5, 0, 1)
+        return (u * u * (3 - 2 * u)).astype(np.float32)
+
+    def rentrer(self, x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Où lire la couleur du point (x, y) : sur place dans le papier, ou juste à l'intérieur du
+        bord pour les points de l'adouci."""
+        m = BORD_COULEUR_PX
+        xi = np.clip(np.rint(x), 0, len(self.haut) - 1).astype(np.int32)
+        ry = np.clip(y, self.haut[xi] + m, self.bas[xi] - m)
+        yi = np.clip(np.rint(ry), 0, len(self.gauche) - 1).astype(np.int32)
+        rx = np.clip(x, self.gauche[yi] + m, self.droite[yi] - m)
+        return rx.astype(np.float32), ry.astype(np.float32)
+
+    def points(self, pas: int = 40) -> np.ndarray:
+        """Points du pourtour (x, y), pour en tirer la boîte du papier dans un autre repère."""
+        W, H = len(self.haut), len(self.gauche)
+        xs, ys = np.arange(0, W, pas), np.arange(0, H, pas)
+        p = np.concatenate([np.stack([xs, self.haut[xs]], 1), np.stack([xs, self.bas[xs]], 1),
+                            np.stack([self.gauche[ys], ys], 1), np.stack([self.droite[ys], ys], 1)])
+        d = np.minimum.reduce([p[:, 1] - np.interp(p[:, 0], np.arange(W), self.haut),
+                               np.interp(p[:, 0], np.arange(W), self.bas) - p[:, 1],
+                               p[:, 0] - np.interp(p[:, 1], np.arange(H), self.gauche),
+                               np.interp(p[:, 1], np.arange(H), self.droite) - p[:, 0]])
+        return p[d > -2]
+
+    def pente(self, cote: str) -> float | None:
+        """Pente moyenne d'un côté visible (px par px), None sinon."""
+        if cote not in self.visibles:
+            return None
+        v = getattr(self, cote)
+        a, b = ((self.gauche.min(), self.droite.max()) if cote in ("haut", "bas")
+                else (self.haut.min(), self.bas.max()))
+        i = np.arange(int(max(0, a) + 0.05 * (b - a)), int(min(len(v), b) - 0.05 * (b - a)), 20)
+        return float(np.polyfit(i, v[i], 1)[0]) if len(i) > 10 else None
+
+
+def _vue(img: np.ndarray, cote: str) -> np.ndarray:
+    """Le scan retourné pour que le côté voulu soit en haut (simple vue, sans copie)."""
+    return {"haut": img, "bas": img[::-1], "gauche": img.transpose(1, 0, 2),
+            "droite": img[:, ::-1].transpose(1, 0, 2)}[cote]
+
+
+def _clair(px: np.ndarray, strict: bool) -> np.ndarray:
+    m = px.max(-1)
+    if not strict:      # une peinture presque noire garde une teinte ; le fond du scanner est neutre
+        return (m > SEUIL) | ((m > 15) & (m - px.min(-1) >= TEINTE))
+    return (m > 95) | (m.astype(np.int16) - px.min(-1) > 38)     # ni fond, ni couverture noire
+
+
+def _premier(clair: np.ndarray, n: int) -> np.ndarray:
+    """Par colonne, première ligne où `n` px d'affilée sont clairs (à 1/10 près) ; NaN si aucune."""
+    c = np.cumsum(np.vstack([np.zeros((1, clair.shape[1]), np.int32), clair.astype(np.int32)]), axis=0,
+                  dtype=np.int32)
+    ok = (c[n:] - c[:-n]) >= max(1, n - max(0, n // 10))
+    r = ok.argmax(0).astype(np.float32)
+    r[~ok.any(0)] = np.nan
+    return r
+
+
+def _mediane(v: np.ndarray, k: int, pas: int = 4) -> np.ndarray:
+    """Médiane glissante qui ignore les trous."""
+    k = min(k | 1, (len(v) - 1) | 1)
+    z = np.pad(v, k // 2, mode="edge")
+    f = np.lib.stride_tricks.sliding_window_view(z, k)[:, ::max(1, min(pas, k // 6))]
+    out = np.empty(len(v), np.float32)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for i in range(0, len(v), 1024):
+            out[i:i + 1024] = np.nanmedian(f[i:i + 1024], axis=1)
+    return out
+
+
+def _combler(v: np.ndarray) -> np.ndarray:
+    k = np.flatnonzero(~np.isnan(v))
+    return np.interp(np.arange(len(v)), k, v[k]).astype(np.float32) if len(k) else v
+
+
+def _droite_robuste(v: np.ndarray, tol: float) -> tuple[np.ndarray, float]:
+    """Droite qui passe par le plus de points ; et la part de points qui la suivent."""
+    xs = np.flatnonzero(~np.isnan(v))
+    ys = v[xs]
+    rng = np.random.default_rng(1)
+    ecart_min = 0.25 * (xs[-1] - xs[0])
+    meilleur, P = -1, (0.0, float(np.median(ys)))
+    for i, j in rng.integers(0, len(xs), (500, 2)):
+        if abs(int(xs[i]) - int(xs[j])) < ecart_min:
+            continue
+        p = (ys[j] - ys[i]) / (xs[j] - xs[i])
+        if abs(p) > 0.4:
+            continue
+        n = int((np.abs(ys - (ys[i] + p * (xs - xs[i]))) < tol).sum())
+        if n > meilleur:
+            meilleur, P = n, (p, ys[i] - p * xs[i])
+    return np.polyval(P, np.arange(len(v))).astype(np.float32), max(0, meilleur) / len(xs)
+
+
+def _grossier(petit: np.ndarray, cote: str, strict: bool, k: float):
+    """Bord approché (px de l'image réduite) : (courbe, part sûre, dépasse de la vitre ?, doigts)."""
+    v = _vue(petit, cote)
+    h = v.shape[0] // 2
+    e = max(1, round(IGNORE / k))
+    r = _premier(_clair(v[e:h], strict), max(3, round(24 / k)))
+    vus = ~np.isnan(r)
+    if vus.sum() < 0.2 * len(r):
+        return None, 0.0, False, None
+    if (r[vus] <= max(1, 8 / k)).mean() > 0.4:
+        return None, 1.0, True, None
+    r += e
+    droite, _ = _droite_robuste(r, 40 / k)
+    sur = np.abs(r - droite) < 70 / k
+    if sur.sum() < 10:
+        return None, 0.0, False, None
+    doigts = np.zeros(len(r), bool)
+    if not strict:      # bosse vers le dehors : un doigt, même large d'un pouce (les plis font ± 20 px)
+        ecart = np.where(sur, r - droite, np.nan)
+        bosse = ecart < _combler(_mediane(ecart, round(3000 / k), 16)) - 25 / k
+        doigts = bosse | (r < droite - 70 / k)
+        sur &= ~bosse
+    c = _mediane(np.where(sur, r, np.nan), round(120 / k), 2)
+    return _combler(c), float((sur | doigts)[vus].mean()), False, doigts
+
+
+def _fin(img: np.ndarray, cote: str, courbe: np.ndarray, strict: bool, bouts, doigts: np.ndarray) -> np.ndarray:
+    """Bord exact, sous le pixel, autour de la courbe approchée (px du scan brut, côté en haut)."""
+    import cv2
+    v = _vue(img, cote)
+    H, W = v.shape[:2]
+    R = 85
+    c = R                                        # indice de la courbe dans les profils
+    ii = np.arange(-R, 61)
+    y0 = np.rint(courbe).astype(np.int32)
+    lig = y0[:, None] + ii[None]
+    Z = v[np.clip(lig, 0, H - 1), np.arange(W)[:, None]]     # un profil de ~150 px par colonne
+    Z[lig < IGNORE] = 0
+    g = Z.max(-1)
+    doigt = np.zeros(W, bool)
+    if strict:
+        clair = _clair(Z, True)
+        seuil = np.full(W, 95, np.float32)
+    else:
+        dehors = np.median(g[:, 5:30], axis=1)               # 80 à 55 px au-dehors : noir, sauf doigts
+        doigt = cv2.dilate(((dehors > 30) | doigts).astype(np.uint8)[None], np.ones((1, 121), np.uint8))[0] > 0
+        dedans = np.max([np.median(g[:, c + a:c + a + 16], axis=1) for a in (2, 14, 28)], axis=0)
+        seuil = np.maximum(SEUIL - 4, 0.42 * dedans).astype(np.float32)
+        clair = g > seuil[:, None]
+        clair |= (dedans < 90)[:, None] & (g > 15) & (g - Z.min(-1) >= TEINTE)
+    # de l'intérieur vers le dehors : départ à 30 px dans le papier (6 px clairs d'affilée), arrêt à
+    # 3 px sombres d'affilée
+    n = clair.shape[1]
+    idx = np.arange(n)
+    six = np.zeros_like(clair)
+    six[:, :n - 5] = np.logical_and.reduce([clair[:, a:n - 5 + a] for a in range(6)])
+    six[:, :c + 30] = False
+    depart = np.where(six.any(1), six.argmax(1), -1)
+    noir3 = np.zeros_like(clair)
+    noir3[:, 3:] = ~(clair[:, 2:-1] | clair[:, 1:-2] | clair[:, :-3])
+    noir3 &= idx[None] <= depart[:, None]
+    k = n - 1 - noir3[:, ::-1].argmax(1)
+    bon = noir3.any(1) & (depart >= 0) & (k < c + 30)
+    k = np.where(bon, k, 4)
+    x = np.arange(W)
+    if not strict:
+        # bande de peinture sombre entre du papier clair et le fond : le bord est plus loin
+        noir2 = np.zeros_like(clair)
+        noir2[:, 2:] = (g[:, 1:-1] <= 30) & (g[:, :-2] <= 30)
+        noir2 &= idx[None] <= k[:, None]
+        k2 = n - 1 - noir2[:, ::-1].argmax(1)
+        loin = bon & noir2.any(1) & (k - k2 >= 5)
+        k = np.where(loin, k2, k)
+        seuil = np.where(loin, 30, seuil)
+    a, b = g[x, k].astype(np.float32), g[x, k - 1].astype(np.float32)
+    sous = np.where(a > b, np.clip((a - seuil) / np.maximum(a - b, 1), 0, 1), 0)
+    o = (y0 - R + k - sous).astype(np.float32)
+    o[~bon | doigt] = np.nan
+
+    gauche, droite = bouts                       # bouts visibles de la feuille : coins arrondis suivis
+    coin = np.zeros(W, bool)
+    for a0, b0 in ((gauche, gauche + 350) if gauche is not None else (0, 0),
+                   (droite - 350, droite) if droite is not None else (0, 0)):
+        a0, b0 = int(max(0, a0)), int(min(W, b0))
+        if b0 - a0 < 20:
+            continue
+        coin[a0:b0] = True
+        haut = max(IGNORE, int(y0[a0:b0].min()) - 60)
+        r = _premier(_clair(v[haut:haut + 520, a0:b0], strict), 24) + haut
+        proche = (r > o[a0:b0] + 6) | np.isnan(o[a0:b0])
+        o[a0:b0] = np.where(proche & ~doigt[a0:b0] & (r - y0[a0:b0] < 400), r, o[a0:b0])
+    if np.isnan(o).all():
+        return courbe.astype(np.float32)
+
+    noyau = lambda t: np.ones((1, t), np.uint8)
+    ferme = lambda m, t: -cv2.morphologyEx(np.pad(-m, 900, mode="reflect" if W > 900 else "edge")[None],
+                                           cv2.MORPH_CLOSE, noyau(t))[0, 900:-900]
+    if strict:
+        brut = _combler(_mediane(o, 15, 1))      # marches des feuillets gardées telles quelles
+        f = ferme(brut, 521)
+        m = np.where(~coin & (brut - f >= 3), f, brut).astype(np.float32)
+        m = np.where(coin, m, _remplir(m, ferme(brut, 721), v, doigt, True))
+    else:
+        tendance = _combler(_mediane(o, 401, 8))
+        o = np.where(coin | (np.abs(o - tendance) < 9), o, np.nan)
+        m = _combler(_mediane(o, 25, 1))
+        m = np.where(coin, m, _remplir(m, ferme(m, 801), v, doigt, False)).astype(np.float32)
+        m = _mediane(m, 41, 2)
+    return cv2.GaussianBlur(m[None].astype(np.float32), (0, 0), 4)[0]
+
+
+def _remplir(m, f, v, doigt, couverture):
+    """Encoche (bord `m` en retrait de son enveloppe `f`) rebouchée seulement si c'est de la
+    peinture sombre : pas de vraie marche de clarté au bord trouvé, et plus clair que le fond."""
+    import cv2
+    ok = np.zeros(len(m), np.uint8)
+    for X in np.flatnonzero((m - f > 4) & ~doigt):
+        x0, x1 = max(0, X - 8), X + 9
+        y = int(m[X])
+        zone = v[max(0, int(f[X]) + 2):y - 1, x0:x1].reshape(-1, 3)
+        dedans, dehors = v[y + 3:y + 10, x0:x1], v[max(0, y - 5):y - 1, x0:x1]
+        if not len(zone) or not dedans.size or not dehors.size:
+            continue
+        if np.median(dehors.max(-1)) < 0.6 * np.median(dedans.max(-1)):
+            continue
+        q = zone.max(-1).astype(np.int16)
+        ok[X] = (np.median(q) > 15 and np.percentile(q, 25) > 11
+                 and (not couverture or np.median(q - zone.min(-1)) > 12))
+    ok = cv2.morphologyEx(ok[None], cv2.MORPH_OPEN, np.ones((1, 25), np.uint8))
+    ok = cv2.morphologyEx(ok, cv2.MORPH_CLOSE, np.ones((1, 61), np.uint8))[0] > 0
+    return np.where(ok, np.minimum(m, f), m).astype(np.float32)
+
+
+def contour(img: np.ndarray, taille: tuple[int, int] | None = None, exact: bool = True) -> Contour | None:
+    """Contour du papier sur un scan (tableau H×L×3, ordre des couleurs indifférent).
+
+    `taille` : (largeur, hauteur) du scan complet quand `img` est une version réduite ; le contour
+    est toujours rendu en px du scan complet. `exact=False` : première passe seulement (aperçus)."""
+    try:
+        import cv2
+    except ImportError:
+        return None
+    h, w = img.shape[:2]
+    W, H = taille or (w, h)
+    e = max(1.0, max(W, H) / 10000) * REDUIT if max(W, H) > 2400 else 1.0
+    petit = img if W / w >= e else cv2.resize(img, (max(1, round(W / e)), max(1, round(H / e))),
+                                              interpolation=cv2.INTER_AREA)
+    k = W / petit.shape[1]
+    grossiers = {c: _grossier(petit, c, False, k) for c in COTES}
+    visibles = [c for c in COTES if grossiers[c][0] is not None]
+    for c in COTES:
+        if c not in visibles and not grossiers[c][2]:
+            return None                                   # ni bord trouvé, ni papier jusqu'à la vitre
+    if not visibles:
+        return None                                       # capot clair : pas de fond noir
+    # couverture noire d'un carnet : une bande régulière, gris neutre, entre le fond et le papier
+    couverture = False
+    for c in visibles:
+        st = _grossier(petit, c, True, k)
+        if st[0] is None:
+            continue
+        ecart = (st[0] - grossiers[c][0]) * k
+        bande = np.flatnonzero((ecart > 15) & (ecart < 110))
+        if len(bande) < 0.2 * len(ecart):
+            continue
+        milieu = np.rint((st[0] + grossiers[c][0]) / 2).astype(int)[bande]
+        px = _vue(petit, c)[np.clip(milieu, 0, None), bande].astype(np.int16)
+        neutre = float(np.median(px.max(-1) - px.min(-1)))
+        if neutre <= 10:
+            couverture = True
+    if couverture:
+        for c in visibles:
+            s = _grossier(petit, c, True, k)
+            if s[0] is not None:
+                grossiers[c] = s
+    if any(grossiers[c][1] < 0.55 for c in visibles):
+        log.info("détourage : bord de la feuille pas sûr (%s)",
+                 {c: round(grossiers[c][1], 2) for c in visibles})
+        return None
+
+    def agrandir(c):
+        n = W if c in ("haut", "bas") else H
+        v = grossiers[c][0]
+        return np.interp((np.arange(n) + 0.5) / k - 0.5, np.arange(len(v)), v).astype(np.float32) * k
+
+    cotes = {}
+    for c in visibles:
+        cotes[c] = agrandir(c)
+    if exact and taille is None:
+        milieu = {c: float(np.median(v)) for c, v in cotes.items()}
+        def bouts(c):
+            a, b = ("gauche", "droite") if c in ("haut", "bas") else ("haut", "bas")
+            n = W if c in ("haut", "bas") else H
+            return (milieu.get(a), n - 1 - milieu[b] if b in milieu else None)
+        def doigts(c):
+            d = grossiers[c][3]
+            n = W if c in ("haut", "bas") else H
+            return d[np.clip((np.arange(n) / k).astype(int), 0, len(d) - 1)]
+        cotes = {c: _fin(img, c, v, couverture, bouts(c), doigts(c)) for c, v in cotes.items()}
+    else:
+        cotes = {c: v + k / 2 for c, v in cotes.items()}
+    limites = {}
+    for c in COTES:
+        n, autre = (W, H) if c in ("haut", "bas") else (H, W)
+        v = cotes.get(c)
+        if v is None:
+            v = np.full(n, IGNORE, np.float32)
+        limites[c] = v if c in ("haut", "gauche") else autre - 1 - v
+    return Contour(**limites, visibles=tuple(visibles), couverture=couverture)

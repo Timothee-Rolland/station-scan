@@ -119,8 +119,57 @@ def xmp(d: dict, dpi: int | None, partie: str = "") -> bytes:
     return paquet.encode("utf-8")
 
 
-def reecrire_jpeg(chemin, exif_bytes: bytes, xmp_bytes: bytes) -> None:
-    """Remplace l'EXIF et le XMP d'un JPEG sans toucher à l'image (aucune recompression)."""
+def reecrire_png(chemin, exif_bytes: bytes, xmp_bytes: bytes, icc: bytes = b"", dpi: int | None = None) -> None:
+    """Remplace les métadonnées d'un PNG sans toucher à l'image. Recopie par morceaux : un leporello
+    pèse plusieurs centaines de Mo. Profil couleur et définition sont gardés s'ils ne sont pas donnés."""
+    import shutil
+    import struct
+    import zlib
+    from pathlib import Path
+    chemin = Path(chemin)
+
+    def bloc(nom: bytes, charge: bytes) -> bytes:
+        return struct.pack(">I", len(charge)) + nom + charge + struct.pack(">I", zlib.crc32(nom + charge))
+
+    nouveaux = []
+    if icc:
+        nouveaux.append(bloc(b"iCCP", b"sRGB\x00\x00" + zlib.compress(icc)))
+    if dpi:
+        m = round(dpi / 0.0254)
+        nouveaux.append(bloc(b"pHYs", struct.pack(">IIB", m, m, 1)))
+    if exif_bytes:
+        nouveaux.append(bloc(b"eXIf", exif_bytes[6:] if exif_bytes.startswith(b"Exif\x00\x00") else exif_bytes))
+    if xmp_bytes:
+        nouveaux.append(bloc(b"iTXt", b"XML:com.adobe.xmp\x00\x00\x00\x00\x00" + xmp_bytes))
+    tmp = chemin.with_suffix(chemin.suffix + ".tmp")
+    with open(chemin, "rb") as e, open(tmp, "wb") as s:
+        signature = e.read(8)
+        if signature != b"\x89PNG\r\n\x1a\n":
+            raise ValueError("pas un PNG")
+        s.write(signature)
+        while True:
+            tete = e.read(8)
+            if len(tete) < 8:
+                raise ValueError("PNG tronqué")
+            n, nom = struct.unpack(">I", tete[:4])[0], tete[4:]
+            if nom == b"IDAT":                # début de l'image : le reste est recopié tel quel
+                s.write(tete)
+                shutil.copyfileobj(e, s, 4 << 20)
+                break
+            corps = e.read(n + 4)
+            ancien = (nom == b"eXIf" or (nom == b"iTXt" and corps.startswith(b"XML:com.adobe.xmp"))
+                      or (icc and nom in (b"iCCP", b"sRGB", b"gAMA", b"cHRM")) or (dpi and nom == b"pHYs"))
+            if not ancien:
+                s.write(tete + corps)
+            if nom == b"IHDR":
+                for b in nouveaux:
+                    s.write(b)
+    tmp.replace(chemin)
+
+
+def reecrire_jpeg(chemin, exif_bytes: bytes, xmp_bytes: bytes, icc: bytes = b"") -> None:
+    """Remplace l'EXIF et le XMP d'un JPEG sans toucher à l'image (aucune recompression).
+    `icc` : profil couleur à inscrire aussi, pour un JPEG qui n'en a pas."""
     from pathlib import Path
     chemin = Path(chemin)
     data = chemin.read_bytes()
@@ -145,6 +194,9 @@ def reecrire_jpeg(chemin, exif_bytes: bytes, xmp_bytes: bytes) -> None:
             raise ValueError("métadonnées trop longues")
         return b"\xff\xe1" + (len(charge) + 2).to_bytes(2, "big") + charge
     nouveaux = [app1(exif_bytes), app1(b"http://ns.adobe.com/xap/1.0/\x00" + xmp_bytes)]
+    if icc:
+        charge = b"ICC_PROFILE\x00\x01\x01" + icc
+        nouveaux.append(b"\xff\xe2" + (len(charge) + 2).to_bytes(2, "big") + charge)
     # après APP0 (JFIF) s'il existe, sinon tout de suite après SOI
     pos = 1 if garde and garde[0][:2] == b"\xff\xe0" else 0
     sortie = b"\xff\xd8" + b"".join(garde[:pos] + nouveaux + garde[pos:]) + data[i:]

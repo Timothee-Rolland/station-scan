@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import rangement, affinage, assemblage, config, db, imaging, metadonnees, scanner
+from . import assemblage, config, db, detourage, fusion, imaging, metadonnees, rangement, scanner
 
 log = logging.getLogger("station")
 STATIC = Path(__file__).parent / "static"
@@ -380,82 +380,39 @@ def _invalider_assemblage(oid: int) -> None:
         c.execute("UPDATE oeuvres SET assemblage=NULL WHERE id=?", (oid,))
 
 
-VERSION_ASSEMBLAGE = 5   # à changer quand le calcul des raccords change : on le refait à la validation
-MARGE_LEPORELLO_PX = 80  # marge (pleine déf.) ajoutée au cadrage des pages, en travers du sens
+VERSION_ASSEMBLAGE = 6   # à changer quand le calcul des raccords change : on le refait à la validation
 
 
-def _taille_brute(fichier: Path) -> tuple[int, int]:
-    """Taille du scan d'origine, orientation EXIF comprise, sans le décoder."""
-    from PIL import Image
-    with Image.open(fichier) as img:
-        w, h = img.size
-        o = img.getexif().get(0x0112, 1)
-    return (h, w) if o in (5, 6, 7, 8) else (w, h)
-
-
-def _cadrage_leporello(p, sens: str) -> dict:
-    """Cadrage d'une page de leporello, élargi en travers du sens d'assemblage.
-    Le cadrage automatique serre parfois dans le papier (page un peu de biais) : on reprend
-    une marge dans le scan brut et ce sont les coupes des bandes sombres qui recadrent."""
-    cad = dict(json.loads(p["controles"])["_cadrage"])
-    W0, H0 = _taille_brute(Path(p["fichier"]))
-    _, _, _, We, He = imaging._geometrie(W0, H0, cad)
-    b = list(cad.get("boite", [0, 0, 1, 1]))
-    if sens == "bas":       # pages l'une sous l'autre : marge à gauche et à droite
-        m = MARGE_LEPORELLO_PX / We
-        b[0], b[2] = max(0.0, b[0] - m), min(1.0, b[2] + m)
-    else:                   # pages côte à côte : marge en haut et en bas
-        m = MARGE_LEPORELLO_PX / He
-        b[1], b[3] = max(0.0, b[1] - m), min(1.0, b[3] + m)
-    cad["boite"] = b
-    return cad
+def _cadrage_choisi(p) -> tuple[dict, bool]:
+    """Cadrage d'une partie, et s'il a été réglé à la main."""
+    ctrl = json.loads(p["controles"])
+    cad = ctrl.get("_cadrage") or imaging.cadrage_vide()
+    auto = ctrl.get("_auto")
+    return cad, bool(auto) and cad != auto
 
 
 def _calculer_assemblage(oid: int, parties=None) -> dict:
     """Raccord des parties sur les aperçus : rapide, sert à l'écran de vérification
-    et donne les décalages reportés en pleine définition à la validation.
+    et donne les décalages reportés en pleine définition à la validation (voir fusion.py).
     `parties` : pour refaire la fusion d'une œuvre validée, à partir de ses scans d'origine."""
-    from PIL import Image
     with db.tx() as c:
         sens = c.execute("SELECT sens FROM oeuvres WHERE id=?", (oid,)).fetchone()["sens"]
         if parties is None:
             parties = c.execute("SELECT * FROM parties WHERE oeuvre_id=? AND etat='pret' ORDER BY numero",
                                 (oid,)).fetchall()
-    # aperçus refaits depuis les scans bruts avec le cadrage élargi, tous à l'échelle de la
-    # première page (une page décodée à la fois, en réduit)
-    apercus, ref = [], None
+    # une page décodée à la fois, en réduit ; toutes à l'échelle de la première
+    apercus, cadres, ref = [], [], None
     for p in parties:
-        cad = _cadrage_leporello(p, sens)
-        W0, H0 = _taille_brute(Path(p["fichier"]))
-        wf, hf = imaging.taille_finale(W0, H0, cad)
-        a = imaging.extraire([imaging._ouvrir(Path(p["fichier"]), cote_min=2 * imaging.APERCU_PX)],
-                             cad, taille_source=(W0, H0))
-        if ref is None:
-            ref = max(1.0, max(wf, hf) / imaging.APERCU_PX)   # comme les aperçus (grand côté)
-        apercus.append(a.convert("RGB").resize((max(1, round(wf / ref)), max(1, round(hf / ref))),
-                                               Image.Resampling.LANCZOS))
-        del a
-    def preparer(imgs, angles, echelles):
-        """Pages remises parallèles et à la même taille, puis bandes sombres (fond du scanner ouvert,
-        doigts) coupées. Les coupes se mesurent avec des coins remplis de noir : remplis du fond
-        clair, ils feraient passer le haut et le bas pour du papier."""
-        cps = [assemblage.coupes_sombres([assemblage.tourner_partie(a, ang, e, fond=(0, 0, 0))], sens)[0]
-               for a, ang, e in zip(imgs, angles, echelles)]
-        imgs = [assemblage.tourner_partie(a, ang, e) for a, ang, e in zip(imgs, angles, echelles)]
-        return [a.crop(assemblage._boite_coupe(a.size, c, sens)) for a, c in zip(imgs, cps)], cps
-
-    angles, echelles = [0.0] * len(apercus), [1.0] * len(apercus)
-    prets, coupes = preparer(apercus, angles, echelles)
-    js = assemblage.analyser(prets, sens)
-    # la taille n'est pas corrigée page entière : le papier ne bouge que près des plis, ce que
-    # l'affinage en pleine définition rattrape localement (voir affinage.py)
+        a, cad, ref = fusion.apercu(Path(p["fichier"]), *_cadrage_choisi(p), sens, ref)
+        apercus.append(a); cadres.append(cad)
+    js = assemblage.analyser(apercus, sens)
     angles = assemblage.angles_parties(js, sens)
-    if any(abs(x) >= 0.02 for x in angles) or any(abs(e - 1) >= 1e-4 for e in echelles):
-        prets, coupes = preparer(apercus, angles, echelles)   # deuxième passe sur les pages corrigées
-        js = assemblage.analyser(prets, sens)
-    apercus = prets
-    traces = assemblage.coutures(apercus, js, sens)
-    image = assemblage.assembler(apercus, js, [1.0] * len(apercus), sens, traces)
+    if any(abs(x) >= 0.02 for x in angles):      # pages remises parallèles, puis deuxième passe
+        apercus = [assemblage.tourner_partie(a, x) for a, x in zip(apercus, angles)]
+        js = assemblage.analyser(apercus, sens)
+    else:
+        angles = [0.0] * len(apercus)
+    image = assemblage.assembler(apercus, js, [1.0] * len(apercus), sens, assemblage.coutures(apercus, js, sens))
     image.thumbnail((2400, 2400))
     chemin = config.WORK_DIR / f"oeuvre-{oid}" / "assemblage-apercu.jpg"
     chemin.parent.mkdir(parents=True, exist_ok=True)
@@ -464,9 +421,8 @@ def _calculer_assemblage(oid: int, parties=None) -> dict:
            "douteuses": [i + 1 for i, j in enumerate(js) if not j.fiable],
            "recouvrements": assemblage.recouvrements_retenus(js),
            "largeurs_apercu": [a.width for a in apercus], "hauteurs_apercu": [a.height for a in apercus],
-           "apercu": str(chemin), "coupes": coupes, "echelle": ref, "angles": angles, "echelles": echelles,
-           "version": VERSION_ASSEMBLAGE,
-           "coutures": traces}
+           "apercu": str(chemin), "echelle": ref, "angles": angles, "cadres": cadres,
+           "version": VERSION_ASSEMBLAGE}
     with db.tx() as c:
         c.execute("UPDATE oeuvres SET assemblage=? WHERE id=?", (json.dumps(asm), oid))
     return asm
@@ -607,85 +563,70 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         dest = arch / rangement.ORIGINES / f"{lib} - scan d'origine{n}{src.suffix.lower()}"
         dest.parent.mkdir(exist_ok=True)
         shutil.copy2(src, dest)
+    original = rangement.original(arch, lib)
+    detoure = rangement.detoure(arch, lib)
     if len(parties) == 1:
         p = parties[0]
-        ctrl = json.loads(p["controles"])
-        img = imaging.recadrer(Path(p["fichier"]), ctrl["_cadrage"])
-        imaging.enregistrer(img, p["dpi"], rangement.original(arch, lib), config.WEB_DIR, code,
-                            exif=metadonnees.exif(d, p["dpi"]), xmp=metadonnees.xmp(d, p["dpi"]))
-        del img
+        cad, manuel = _cadrage_choisi(p)
+        _etape(oid, "Détourage")
+        taille = fusion.detourer(Path(p["fichier"]), cad, manuel, detoure, original, p["dpi"])
+        if taille:
+            d = _finir_detoure(fiche, code, detoure, original, taille, p["dpi"], 1.0)
+        else:      # capot blanc, ou bord de la feuille pas sûr : cadrage rectangulaire
+            img = imaging.recadrer(Path(p["fichier"]), cad)
+            imaging.enregistrer(img, p["dpi"], original, config.WEB_DIR, code,
+                                exif=metadonnees.exif(d, p["dpi"]), xmp=metadonnees.xmp(d, p["dpi"]))
+            del img
     else:
         asm = json.loads(o_brut["assemblage"]) if o_brut["assemblage"] else None
         if not asm or asm.get("version") != VERSION_ASSEMBLAGE:   # absent, ou d'une ancienne version
             _etape(oid, "Calcul des raccords")
             asm = _calculer_assemblage(oid, parties)
-        chemins, tailles = [], []
-        for p in parties:   # une partie à la fois en mémoire : le Pi n'a que 1 Go
-            _etape(oid, f"Scan {p['numero']} sur {len(parties)}")
-            img = imaging.recadrer(Path(p["fichier"]), _cadrage_leporello(p, o_brut["sens"]))
-            k = parties.index(p)
-            img = assemblage.tourner_partie(img, (asm.get("angles") or [0.0] * len(parties))[k],
-                                            (asm.get("echelles") or [1.0] * len(parties))[k])
+        dpi = parties[0]["dpi"]
+
+        def partie_seule(i: int, page) -> None:
+            """Page détourée, seule, sur fond blanc (pendant qu'elle est en mémoire)."""
+            p = parties[i]
             partie = f"partie {p['numero']} sur {len(parties)}"
             base = f"{code}-p{p['numero']}"
-            chemin = rangement.partie(arch, lib, p["numero"])
-            imaging.enregistrer(img, p["dpi"], chemin, config.WEB_DIR, base,
-                                tailles=(800, imaging.VIGNETTE_PX),
-                                exif=metadonnees.exif(d, p["dpi"], partie),
-                                xmp=metadonnees.xmp(d, p["dpi"], partie))
+            meta = metadonnees.exif(d, p["dpi"], partie), metadonnees.xmp(d, p["dpi"], partie)
+            petit = page.enregistrer(rangement.partie(arch, lib, p["numero"]), 1600)
+            metadonnees.reecrire_jpeg(rangement.partie(arch, lib, p["numero"]), meta[0].tobytes(), meta[1],
+                                      imaging._SRGB)
+            imaging.versions_web(petit, config.WEB_DIR, base, (800, imaging.VIGNETTE_PX), *meta)
             _copier_web(arch, lib, base, (800,), p["numero"])
-            chemins.append(chemin); tailles.append(img.size)
-            del img
-        # les aperçus ont été mis à l'échelle de la première partie (avant la coupe des bandes)
-        ref = asm["echelle"]
-        js = [assemblage.Jointure(**j) for j in asm["jointures"]]
-        coupes = [tuple(c) for c in asm.get("coupes") or []] or None
-        dpi = parties[0]["dpi"]
-        original = rangement.original(arch, lib)
-        # pages recadrées et raccords ajustés en pleine définition, dans des fichiers temporaires
+
+        js = [assemblage._a_l_echelle(assemblage.Jointure(**j), asm["echelle"]) for j in asm["jointures"]]
         tmp = config.DATA_DIR / "tmp" / f"assemblage-{oid}"
         shutil.rmtree(tmp, ignore_errors=True)
-        aff = affinage.affiner(chemins, js, ref, o_brut["sens"], coupes, asm.get("coutures"), tmp,
-                               lambda texte: _etape(oid, texte))
-        if aff:
-            chemins, tailles, bilan = aff
-            coupes = None
-            log.info("Œuvre %s, ajustement des raccords : %s", oid, bilan)
+        tranches, boite, bilan = fusion.fusionner(
+            [Path(p["fichier"]) for p in parties], asm["cadres"], asm["angles"], js, o_brut["sens"], tmp,
+            lambda texte: _etape(oid, texte), partie_seule)
+        log.info("Œuvre %s, raccords : %s", oid, bilan)
         _etape(oid, "Assemblage en pleine définition")
-        plein = assemblage.assembler_pleine_def(
-            chemins, tailles, js, [ref] * len(chemins), o_brut["sens"],
-            original.with_suffix(".tif"), original, dpi,
-            xmp=metadonnees.xmp(d, dpi), icc=imaging._SRGB, coupes=coupes,
-            coutures_=asm.get("coutures"),
-            tailles_apercu=list(zip(asm["largeurs_apercu"], asm["hauteurs_apercu"])))
-        if plein:   # libvips : pleine définition, par bandes, quelques dizaines de Mo de mémoire
-            (W, H), f = plein
-            larg, haut = round(W / dpi * 2.54, 1), round(H / dpi * 2.54, 1)
-            fiche.update(largeur_cm=larg, hauteur_cm=haut)
-            d = metadonnees.description(fiche)
-            dpi_jpeg = max(1, round(dpi * f))
-            metadonnees.reecrire_jpeg(original, metadonnees.exif(d, dpi_jpeg).tobytes(),
-                                      metadonnees.xmp(d, dpi_jpeg))
-            petit = imaging._ouvrir(original, cote_min=2000)
-            imaging.versions_web(petit, config.WEB_DIR, code,
-                                 exif=metadonnees.exif(d, dpi_jpeg), xmp=metadonnees.xmp(d, dpi_jpeg))
-            del petit
-        else:      # sans libvips : Pillow, en définition réduite si trop grand pour la mémoire
-            tout, f = assemblage.assembler_fichiers(
-                chemins, tailles, js, [ref] * len(chemins), o_brut["sens"],
-                max_pixels=80_000_000 if config.MEMOIRE_REDUITE else 600_000_000, coupes=coupes)
-            larg = round(tout.width / (dpi * f) * 2.54, 1)
-            haut = round(tout.height / (dpi * f) * 2.54, 1)
-            dpi_r = max(1, round(dpi * f))
-            fiche.update(largeur_cm=larg, hauteur_cm=haut)
-            d = metadonnees.description(fiche)
-            imaging.enregistrer(tout, dpi_r, original, config.WEB_DIR, code,
-                                exif=metadonnees.exif(d, dpi_r), xmp=metadonnees.xmp(d, dpi_r))
-            del tout
+        taille, f = fusion.ecrire(tranches, boite, o_brut["sens"], detoure, original, dpi)
+        shutil.rmtree(tmp, ignore_errors=True)
+        _etape(oid, "Versions web")
+        d = _finir_detoure(fiche, code, detoure, original, taille, dpi, f)
+        fiche["raccords"] = bilan
     _copier_web(arch, lib, code, (2000, 800))
     if not fiche.get("validee_le"):
         fiche["validee_le"] = datetime.now().strftime("%Y-%m-%d")
     _ecrire_fiches(arch, fiche, d)
+
+
+def _finir_detoure(fiche: dict, code: str, detoure: Path, original: Path, taille, dpi: int, f: float) -> dict:
+    """Dimensions mesurées sur l'image détourée, métadonnées et versions web. `f` : réduction du JPEG."""
+    fiche.update(largeur_cm=round(taille[0] / dpi * 2.54, 1), hauteur_cm=round(taille[1] / dpi * 2.54, 1))
+    d = metadonnees.description(fiche)
+    metadonnees.reecrire_png(detoure, metadonnees.exif(d, dpi).tobytes(), metadonnees.xmp(d, dpi),
+                             imaging._SRGB, dpi)
+    dpi_jpeg = max(1, round(dpi * f))
+    metadonnees.reecrire_jpeg(original, metadonnees.exif(d, dpi_jpeg).tobytes(), metadonnees.xmp(d, dpi_jpeg),
+                              imaging._SRGB)
+    imaging.versions_web(fusion.reduite(detoure, 4000), config.WEB_DIR, code,
+                         exif=metadonnees.exif(d, dpi), xmp=metadonnees.xmp(d, dpi))
+    return d
 
 
 def _origines(arch: Path, parties) -> list[Path]:
@@ -821,6 +762,12 @@ def catalogue(limite: int = 60, q: str = ""):
         return out
 
 
+def _dpi(image: Path) -> int:
+    from PIL import Image
+    with Image.open(image) as im:
+        return int(round(im.info.get("dpi", (config.SCAN_DPI,))[0]))
+
+
 class Correction(BaseModel):
     titre: Optional[str] = Field(default=None, max_length=200)
     serie_id: Optional[int] = None
@@ -865,31 +812,26 @@ def corriger(oid: int, f: Correction):
         c.execute("UPDATE oeuvres SET dossier=? WHERE id=?", (dossier, oid))
         o["dossier"] = dossier
     d = metadonnees.description(fiche)
-    from PIL import Image
     n = len([p for p in o["parties"] if p["etat"] == "pret"])
     fichiers = [(rangement.trouver_original(arch), None)]
     fichiers += [(chemin, num) for num, chemin in sorted(rangement.trouver_parties(arch).items())]
+    detoure = rangement.trouver_detoure(arch)
+    if detoure:
+        dpi = _dpi(detoure)
+        metadonnees.reecrire_png(detoure, metadonnees.exif(d, dpi).tobytes(), metadonnees.xmp(d, dpi))
     for jpg, num in fichiers:
         if not jpg or not jpg.exists():
             continue
         partie = f"partie {num} sur {n}" if num else ""
-        with Image.open(jpg) as im:
-            dpi = int(round(im.info.get("dpi", (config.SCAN_DPI,))[0]))
-        metadonnees.reecrire_jpeg(jpg, metadonnees.exif(d, dpi, partie).tobytes(),
-                                  metadonnees.xmp(d, dpi, partie))
+        dpi = _dpi(jpg)
+        meta = metadonnees.exif(d, dpi, partie), metadonnees.xmp(d, dpi, partie)
+        metadonnees.reecrire_jpeg(jpg, meta[0].tobytes(), meta[1])
         # versions web : refaites depuis l'original (elles en dérivent)
         base = f"{o['code']}-p{num}" if num else o["code"]
-        tailles = (800, imaging.VIGNETTE_PX) if num else (2000, 800, imaging.VIGNETTE_PX)
-        with Image.open(jpg) as im:
-            im.load()
-            for t in tailles:
-                v = im.copy(); v.thumbnail((t, t))
-                dest = config.WEB_DIR / f"{base}-{t}.webp"
-                tmp = dest.with_suffix(".tmp.webp")
-                v.convert("RGB").save(tmp, "WEBP", quality=82, icc_profile=imaging._SRGB,
-                                      exif=metadonnees.exif(d, dpi, partie).tobytes(),
-                                      xmp=metadonnees.xmp(d, dpi, partie))
-                tmp.replace(dest)
+        petit = fusion.reduite(detoure, 4000) if detoure and not num else imaging._ouvrir(jpg, cote_min=2000)
+        imaging.versions_web(petit, config.WEB_DIR, base, (800, imaging.VIGNETTE_PX) if num
+                             else (2000, 800, imaging.VIGNETTE_PX), *meta)
+        del petit
         _copier_web(arch, lib, base, (800,) if num else (2000, 800), num)
     ancienne = {}
     if (arch / rangement.FICHE_JSON).exists():

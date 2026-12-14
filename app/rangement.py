@@ -3,7 +3,8 @@
     Oeuvres/
       In comune/
         Recto n°1 - novembre 2023 (A-INC-23-001)/
-          Recto n°1 - novembre 2023 (A-INC-23-001).jpg     ← l'original
+          Recto n°1 - novembre 2023 (A-INC-23-001).png     ← l'original détouré, fond transparent
+          Recto n°1 - novembre 2023 (A-INC-23-001).jpg     ← le même sur fond blanc, plus léger
           Fiche.txt                                          ← lisible d'un double-clic
           Scans d'origine/…                                  ← fichiers du scanner, intacts
           Scans partiels/…  - partie 2.jpg                   ← œuvres en plusieurs scans, recadrées
@@ -58,8 +59,18 @@ def web(arch: Path, lib: str, taille: int, n: int | None = None) -> Path:
     return arch / WEB / (f"{lib} - partie {n} - {taille} px.webp" if n else f"{lib} - {taille} px.webp")
 
 
+def detoure(arch: Path, lib: str) -> Path:
+    """L'œuvre détourée sur fond transparent, en pleine définition : le fichier maître quand il existe."""
+    return arch / f"{lib}.png"
+
+
 def trouver_original(arch: Path) -> Path | None:
+    """Le JPEG de l'œuvre (toujours présent)."""
     return next(iter(sorted(arch.glob("*.jpg"))), None)
+
+
+def trouver_detoure(arch: Path) -> Path | None:
+    return next(iter(sorted(arch.glob("*.png"))), None)
 
 
 def trouver_parties(arch: Path) -> dict[int, Path]:
