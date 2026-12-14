@@ -584,13 +584,13 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
             asm = _calculer_assemblage(oid, parties)
         dpi = parties[0]["dpi"]
 
-        def partie_seule(i: int, page) -> None:
-            """Page détourée, seule, sur fond blanc (pendant qu'elle est en mémoire)."""
+        def partie_seule(i: int, brut: Path) -> None:
+            """Page détourée, seule, sur fond blanc."""
             p = parties[i]
             partie = f"partie {p['numero']} sur {len(parties)}"
             base = f"{code}-p{p['numero']}"
             meta = metadonnees.exif(d, p["dpi"], partie), metadonnees.xmp(d, p["dpi"], partie)
-            petit = page.enregistrer(rangement.partie(arch, lib, p["numero"]), 1600)
+            petit = fusion.ecrire_partie(brut, rangement.partie(arch, lib, p["numero"]), 1600)
             metadonnees.reecrire_jpeg(rangement.partie(arch, lib, p["numero"]), meta[0].tobytes(), meta[1],
                                       imaging._SRGB)
             imaging.versions_web(petit, config.WEB_DIR, base, (800, imaging.VIGNETTE_PX), *meta)

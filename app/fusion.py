@@ -163,36 +163,22 @@ class Page:
         px = cv2.remap(self.img, x, y, cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE)
         return px, np.rint(a * 255).astype(np.uint8)
 
-    def image(self, fond: int | None = None) -> np.ndarray:
-        """La page seule, dans son sens de lecture : BVRA, ou BVR posée sur un fond uni."""
-        out = np.empty((self.hauteur, self.largeur, 3 if fond is not None else 4), np.uint8)
-        for y0 in range(0, self.hauteur, 512):
-            v, u = np.mgrid[y0:min(self.hauteur, y0 + 512), 0:self.largeur].astype(np.float32)
-            px, a = self.lire(u, v)
-            if fond is not None:
-                k = a[..., None].astype(np.uint16)
-                out[y0:y0 + 512] = ((px * k + fond * (255 - k) + 127) // 255).astype(np.uint8)
-            else:
-                px[a == 0] = 0
-                out[y0:y0 + 512, :, :3] = px
-                out[y0:y0 + 512, :, 3] = a
-        return out
-
-    def enregistrer(self, chemin: Path, cote: int):
-        """Écrit la page seule en JPEG sur fond blanc ; renvoie une version réduite (Pillow)."""
+    def ecrire_brut(self, fichier: Path) -> Path:
+        """La page seule, détourée, dans son sens de lecture : RVBA sans compression, écrite par bandes
+        pour ne pas doubler la mémoire du scan (voir lire_brut)."""
         import cv2
-        from PIL import Image
-        im = self.image(fond=255)
-        chemin.parent.mkdir(parents=True, exist_ok=True)
-        ok, octets = cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 95,
-                                               cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
-        if not ok:
-            raise OSError("écriture d'une page impossible")
-        chemin.write_bytes(octets)
-        f = min(1.0, cote / max(im.shape[:2]))
-        petit = cv2.resize(im, (max(1, round(im.shape[1] * f)), max(1, round(im.shape[0] * f))),
-                           interpolation=cv2.INTER_AREA)
-        return Image.fromarray(petit[..., ::-1])
+        fichier = fichier.with_name(f"{fichier.name}-{self.largeur}x{self.hauteur}.rvba")
+        fichier.parent.mkdir(parents=True, exist_ok=True)
+        with open(fichier, "wb") as f:
+            for y0 in range(0, self.hauteur, 128):
+                u, v = np.meshgrid(np.arange(self.largeur, dtype=np.float32),
+                                   np.arange(y0, min(self.hauteur, y0 + 128), dtype=np.float32))
+                px, a = self.lire(u, v)
+                px[a == 0] = 0
+                px = cv2.cvtColor(px, cv2.COLOR_BGR2RGBA)
+                px[..., 3] = a
+                f.write(px.data)
+        return fichier
 
     def limites(self) -> tuple[int, int]:
         """Étendue du papier dans le sens de l'œuvre (repère horizontal)."""
@@ -231,6 +217,22 @@ class Page:
             px[:, xa - x0:xb - x0] = c
             al[:, xa - x0:xb - x0] = k
         return px, al
+
+
+def lire_brut(fichier: Path):
+    """Image libvips d'un fichier RVBA sans compression (taille dans le nom), lue au fil de l'eau."""
+    import pyvips
+    w, h = map(int, fichier.stem.rsplit("-", 1)[1].split("x"))
+    return pyvips.Image.rawload(str(fichier), w, h, 4).copy(interpretation="srgb")
+
+
+def ecrire_partie(brut: Path, jpeg: Path, cote: int):
+    """JPEG d'une page seule, sur fond blanc, et sa version réduite (Pillow)."""
+    jpeg.parent.mkdir(parents=True, exist_ok=True)
+    tmp = str(jpeg) + ".tmp.jpg"
+    lire_brut(brut).flatten(background=[255, 255, 255]).jpegsave(tmp, Q=95, subsample_mode="off")
+    Path(tmp).replace(jpeg)
+    return _reduire(lire_brut(brut).flatten(background=[255, 255, 255]), cote)
 
 
 # ---------- mesure de l'écart entre deux pages ----------
@@ -429,10 +431,10 @@ class _Tranches:
 
 
 def fusionner(fichiers, cadres, angles, jointures, sens: str, dossier: Path,
-              etape=lambda texte: None, sur_page=lambda i, page: None):
+              etape=lambda texte: None, sur_page=None):
     """Fusionne les scans bruts. `cadres` et `angles` : cadrage et rotation de chaque page ;
     `jointures` : raccords trouvés sur les aperçus, déjà à l'échelle de la pleine définition.
-    `sur_page(i, page)` est appelé pour chaque page pendant qu'elle est en mémoire.
+    `sur_page(i, brut)` reçoit chaque page seule (fichier RVBA temporaire), une fois le scan libéré.
     Renvoie (tranches, boîte du papier, bilan des raccords)."""
     dossier.mkdir(parents=True, exist_ok=True)
     tailles = []
@@ -486,8 +488,11 @@ def fusionner(fichiers, cadres, angles, jointures, sens: str, dossier: Path,
             x1 = max(bout + 8, min(fin, bout + FENETRE + 400))
             bande = (bout, *page.bande(bout, x1, pos[i], haut, H), fin)
             debut = bout
-        sur_page(i, page)
+        brut = page.ecrire_brut(dossier / f"page-{i}") if sur_page else None
         del page
+        if brut:
+            sur_page(i, brut)
+            brut.unlink()
     return tr.fichiers, tuple(tr.boite), bilans
 
 
@@ -497,7 +502,7 @@ def ecrire(tranches, boite, sens: str, png: Path, jpeg: Path, dpi: int) -> tuple
     import pyvips
     pyvips.cache_set_max_mem(32 * 1024 * 1024)
     pyvips.cache_set_max_files(len(tranches) + 20)
-    ims = [pyvips.Image.rawload(str(t), *map(int, t.stem.rsplit("-", 1)[1].split("x")), 4) for t in tranches]
+    ims = [lire_brut(t) for t in tranches]
     toile = ims[0]
     for t in ims[1:]:
         toile = toile.join(t, "vertical" if sens == "bas" else "horizontal")
@@ -510,48 +515,77 @@ def ecrire(tranches, boite, sens: str, png: Path, jpeg: Path, dpi: int) -> tuple
 def detourer(fichier: Path, cadrage: dict, manuel: bool, png: Path, jpeg: Path, dpi: int):
     """Œuvre en un seul scan : PNG détouré et JPEG sur fond blanc. None si le bord de la feuille n'est
     pas sûr (capot blanc…) : l'appelant garde le cadrage rectangulaire."""
-    import pyvips
     page = Page(fichier, cadrage)
     if page.contour is None:
         return None
     page.cadrer(cadre_page(page.contour, fichier, cadrage, manuel))
-    a = page.image()
-    page.img = None                               # le scan n'est plus utile : on rend sa mémoire
-    h, w = a.shape[:2]
-    im = pyvips.Image.new_from_memory(a, w, h, 4, "uchar")
-    im = im[2].bandjoin([im[1], im[0], im[3]])
-    lig, col = np.flatnonzero(a[..., 3].any(1)), np.flatnonzero(a[..., 3].any(0))
-    im = im.crop(int(col[0]), int(lig[0]), int(col[-1] - col[0]) + 1, int(lig[-1] - lig[0]) + 1)
-    return ecrire_image(im, png, jpeg, dpi)[0]
+    brut = page.ecrire_brut(png.with_name(f".{png.stem}"))
+    del page                                      # le scan n'est plus utile : on rend sa mémoire
+    try:
+        im = lire_brut(brut)
+        x, y, w, h = im[3].find_trim(threshold=0.5, background=[0])
+        return ecrire_image(im.crop(x, y, w, h), png, jpeg, dpi)[0]
+    finally:
+        brut.unlink()
+
+
+def _un_seul_fil(im):
+    """Chaque fil de calcul de libvips garde ses propres lignes : sur 70 000 px de large, plusieurs
+    centaines de Mo pour rien, la compression étant de toute façon faite par un seul."""
+    import pyvips
+    im = im.copy()
+    if max(im.width, im.height) > 20000:
+        im.set_type(pyvips.GValue.gint_type, "vips-concurrency", 1)
+    return im
 
 
 def ecrire_image(im, png: Path, jpeg: Path, dpi: int):
-    """PNG maître et JPEG de commodité, à partir d'une image libvips RVBA."""
+    """PNG maître et JPEG de commodité, à partir d'une image libvips RVBA (tranches sans compression)."""
     import pyvips
     res = dpi / 25.4
-    im = im.copy(interpretation="srgb", xres=res, yres=res)
+    im = _un_seul_fil(im.copy(interpretation="srgb", xres=res, yres=res))
     W, H = im.width, im.height
     tmp = str(png) + ".tmp.png"
     im.pngsave(tmp, compression=6, filter="sub")
     Path(tmp).replace(png)
-    del im
     f = min(1.0, assemblage.JPEG_MAX / max(W, H))
-    source = pyvips.Image.new_from_file(str(png), access="sequential")
+    # à partir des tranches, pas du PNG : sa relecture garde des centaines de lignes en mémoire ;
+    # fond posé avant de réduire : 4 fois moins de mémoire
+    plat = im.flatten(background=[255, 255, 255])
     if f < 1:
-        source = source.premultiply().resize(f).unpremultiply().cast("uchar")
-    plat = source.flatten(background=[255, 255, 255]).copy(xres=res * f, yres=res * f)
+        plat = plat.resize(f)
+    plat = _un_seul_fil(plat.copy(xres=res * f, yres=res * f))
     tmp = str(jpeg) + ".tmp.jpg"
     plat.jpegsave(tmp, Q=95, subsample_mode="off")      # (optimize_coding ferait tout tenir en mémoire)
     Path(tmp).replace(jpeg)
     return (W, H), f
 
 
+def _reduire(im, cote: int):
+    """Image libvips → Pillow, réduite par blocs entiers (grand côté entre `cote` et 2 × `cote`), par
+    bandes : libvips garderait sinon des centaines de lignes de 76 000 px en mémoire."""
+    import cv2
+    import pyvips
+    from PIL import Image
+    k = max(1, max(im.width, im.height) // cote)
+    w, h = im.width // k, im.height // k
+    out = np.empty((h, w, im.bands), np.uint8)
+    pas = max(1, 128 // k)
+    lecture = pyvips.Region.new(im)
+    for y in range(0, h, pas):
+        n = min(pas, h - y)
+        b = np.frombuffer(lecture.fetch(0, y * k, w * k, n * k), np.uint8).reshape(n * k, w * k, im.bands)
+        if im.bands == 4:         # pondéré par l'opacité : pas de noir au bord du papier
+            a = cv2.merge([b[..., 3]] * 3)
+            b = cv2.merge([cv2.multiply(b[..., :3], a, scale=1 / 255), b[..., 3]])
+        out[y:y + n] = cv2.resize(b, (w, n), interpolation=cv2.INTER_AREA).reshape(n, w, im.bands)
+    if im.bands == 4:
+        a = out[..., 3:].astype(np.float32)
+        out[..., :3] = np.clip(np.rint(out[..., :3] * (255 / np.maximum(a, 1))), 0, 255)
+    return Image.fromarray(out)
+
+
 def reduite(png: Path, cote: int):
     """Version réduite (Pillow, RVBA) d'un PNG maître, lue ligne par ligne."""
     import pyvips
-    from PIL import Image
-    im = pyvips.Image.new_from_file(str(png), access="sequential")
-    f = min(1.0, cote / max(im.width, im.height))
-    if f < 1:
-        im = im.premultiply().resize(f).unpremultiply().cast("uchar")
-    return Image.frombytes("RGBA" if im.bands == 4 else "RGB", (im.width, im.height), im.write_to_memory())
+    return _reduire(pyvips.Image.new_from_file(str(png), access="sequential"), cote)
