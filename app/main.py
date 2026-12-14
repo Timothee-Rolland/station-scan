@@ -380,7 +380,35 @@ def _invalider_assemblage(oid: int) -> None:
         c.execute("UPDATE oeuvres SET assemblage=NULL WHERE id=?", (oid,))
 
 
-VERSION_ASSEMBLAGE = 4   # à changer quand le calcul des raccords change : on le refait à la validation
+VERSION_ASSEMBLAGE = 5   # à changer quand le calcul des raccords change : on le refait à la validation
+MARGE_LEPORELLO_PX = 80  # marge (pleine déf.) ajoutée au cadrage des pages, en travers du sens
+
+
+def _taille_brute(fichier: Path) -> tuple[int, int]:
+    """Taille du scan d'origine, orientation EXIF comprise, sans le décoder."""
+    from PIL import Image
+    with Image.open(fichier) as img:
+        w, h = img.size
+        o = img.getexif().get(0x0112, 1)
+    return (h, w) if o in (5, 6, 7, 8) else (w, h)
+
+
+def _cadrage_leporello(p, sens: str) -> dict:
+    """Cadrage d'une page de leporello, élargi en travers du sens d'assemblage.
+    Le cadrage automatique serre parfois dans le papier (page un peu de biais) : on reprend
+    une marge dans le scan brut et ce sont les coupes des bandes sombres qui recadrent."""
+    cad = dict(json.loads(p["controles"])["_cadrage"])
+    W0, H0 = _taille_brute(Path(p["fichier"]))
+    _, _, _, We, He = imaging._geometrie(W0, H0, cad)
+    b = list(cad.get("boite", [0, 0, 1, 1]))
+    if sens == "bas":       # pages l'une sous l'autre : marge à gauche et à droite
+        m = MARGE_LEPORELLO_PX / We
+        b[0], b[2] = max(0.0, b[0] - m), min(1.0, b[2] + m)
+    else:                   # pages côte à côte : marge en haut et en bas
+        m = MARGE_LEPORELLO_PX / He
+        b[1], b[3] = max(0.0, b[1] - m), min(1.0, b[3] + m)
+    cad["boite"] = b
+    return cad
 
 
 def _calculer_assemblage(oid: int) -> dict:
@@ -391,11 +419,20 @@ def _calculer_assemblage(oid: int) -> dict:
         sens = c.execute("SELECT sens FROM oeuvres WHERE id=?", (oid,)).fetchone()["sens"]
         parties = c.execute("SELECT * FROM parties WHERE oeuvre_id=? AND etat='pret' ORDER BY numero",
                             (oid,)).fetchall()
-    apercus = [Image.open(p["apercu"]).convert("RGB") for p in parties]
-    # même échelle pour toutes les parties (celle de la première)
-    ref = parties[0]["largeur_px"] / apercus[0].width
-    apercus = [a.resize((max(1, round(p["largeur_px"] / ref)), max(1, round(p["hauteur_px"] / ref))))
-               for a, p in zip(apercus, parties)]
+    # aperçus refaits depuis les scans bruts avec le cadrage élargi, tous à l'échelle de la
+    # première page (une page décodée à la fois, en réduit)
+    apercus, ref = [], None
+    for p in parties:
+        cad = _cadrage_leporello(p, sens)
+        W0, H0 = _taille_brute(Path(p["fichier"]))
+        wf, hf = imaging.taille_finale(W0, H0, cad)
+        a = imaging.extraire([imaging._ouvrir(Path(p["fichier"]), cote_min=2 * imaging.APERCU_PX)],
+                             cad, taille_source=(W0, H0))
+        if ref is None:
+            ref = max(1.0, max(wf, hf) / imaging.APERCU_PX)   # comme les aperçus (grand côté)
+        apercus.append(a.convert("RGB").resize((max(1, round(wf / ref)), max(1, round(hf / ref))),
+                                               Image.Resampling.LANCZOS))
+        del a
     def preparer(imgs, angles, echelles):
         """Pages remises parallèles et à la même taille, puis bandes sombres (fond du scanner ouvert,
         doigts) coupées. Les coupes se mesurent avec des coins remplis de noir : remplis du fond
@@ -580,8 +617,7 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         chemins, tailles = [], []
         for p in parties:   # une partie à la fois en mémoire : le Pi n'a que 1 Go
             _etape(oid, f"Scan {p['numero']} sur {len(parties)}")
-            ctrl = json.loads(p["controles"])
-            img = imaging.recadrer(Path(p["fichier"]), ctrl["_cadrage"])
+            img = imaging.recadrer(Path(p["fichier"]), _cadrage_leporello(p, o_brut["sens"]))
             k = parties.index(p)
             img = assemblage.tourner_partie(img, (asm.get("angles") or [0.0] * len(parties))[k],
                                             (asm.get("echelles") or [1.0] * len(parties))[k])
@@ -596,7 +632,7 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
             chemins.append(chemin); tailles.append(img.size)
             del img
         # les aperçus ont été mis à l'échelle de la première partie (avant la coupe des bandes)
-        ref = asm.get("echelle") or parties[0]["largeur_px"] / asm["largeurs_apercu"][0]
+        ref = asm["echelle"]
         js = [assemblage.Jointure(**j) for j in asm["jointures"]]
         coupes = [tuple(c) for c in asm.get("coupes") or []] or None
         dpi = parties[0]["dpi"]
