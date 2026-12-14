@@ -34,7 +34,7 @@ Tests : `.venv/bin/pip install pytest httpx && .venv/bin/python -m pytest -q`
 À la validation, l'œuvre reçoit son code interne, attribué une fois pour toutes : technique (lettre),
 série (3 lettres, absente sans série), année, numéro — ex. `A-VIV-24-017`. Le site garde ses propres
 numéros (`CRH-…`) et fait foi : on peut scanner plus que ce qui sera publié.
-L'original recadré part dans les archives (JPEG qualité 95, dpi inscrit), rangé pour être parcouru
+L'œuvre détourée part dans les archives (PNG à fond transparent, et JPEG qualité 95 sur fond blanc, dpi inscrit), rangée pour être parcouru
 à la main (voir « Rangement des archives »), et trois tailles WebP partent dans `web/` pour l'appli. Rien n'est effacé : les scans refaits ou
 annulés vont dans `corbeille/`.
 
@@ -57,12 +57,13 @@ Le nom de l'artiste se règle par `STATION_ARTISTE`.
 - « Ajuster le cadrage » : coins du cadre au doigt ou à la souris, quart de tour, redressement fin,
   retour à l'automatique.
 - Œuvres en plusieurs scans : les parties (qui se chevauchent de 3 à 5 cm, de gauche à droite ou de
-  haut en bas) sont raccordées automatiquement avec un fondu. Un raccord douteux est signalé et les
+  haut en bas) sont raccordées automatiquement. Un scan enregistré couché est remis droit. Un raccord douteux est signalé et les
   parties sont alors posées côte à côte. L'image assemblée devient l'original ; chaque partie est
-  gardée dans le sous-dossier `Scans partiels/` de l'œuvre. L'assemblage se fait avec libvips, par bandes, en pleine
-  définition : au-delà de 65 000 px (limite du JPEG), l'œuvre entière est aussi enregistrée en TIFF sans perte,
-  et le JPEG est réduit pour la consultation. Les bandes sombres (capot ouvert, doigts) sont coupées sur
-  chaque partie, et la couture est un fondu court au milieu de la zone commune.
+  gardée dans le sous-dossier `Scans partiels/` de l'œuvre. L'assemblage se fait en pleine
+  définition, une page à la fois (moins de 700 Mo de mémoire). Le bord du papier est suivi sur chaque scan, et le
+  fond noir du scanner et les doigts deviennent transparents (PNG). Chaque page est ajustée à la précédente dans
+  toute la zone commune, puis la couture suit le chemin où les deux pages se ressemblent le plus. Au-delà de
+  65 000 px (limite du JPEG), le JPEG est réduit pour la consultation ; le PNG reste en pleine définition.
 
 ### Trois façons de recevoir le scan (`STATION_SCANNER`)
 
@@ -83,7 +84,8 @@ Le nom de l'artiste se règle par `STATION_ARTISTE`.
 Oeuvres/
   In comune/
     Recto n°1 - novembre 2023 (A-INC-23-001)/
-      Recto n°1 - novembre 2023 (A-INC-23-001).jpg     original
+      Recto n°1 - novembre 2023 (A-INC-23-001).png     œuvre détourée, fond transparent
+      Recto n°1 - novembre 2023 (A-INC-23-001).jpg     la même sur fond blanc
       Fiche.txt                                          fiche lisible
       Scans partiels/   Versions web/   .fiche.json      (caché, pour les programmes)
     Sans titre - aquarelle - vers 2023 (A-INC-23-002)/

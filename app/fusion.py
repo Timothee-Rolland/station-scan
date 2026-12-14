@@ -94,6 +94,20 @@ def cadre_page(contour, fichier, cadrage: dict, manuel: bool, sens: str | None =
     return cad
 
 
+def quarts_des_pages(fichiers, sens: str) -> list[int]:
+    """Quarts de tour à ajouter aux pages enregistrées couchées (balise d'orientation fausse). Une page
+    intérieure dépasse de la vitre dans le sens de l'œuvre : si ses bords visibles sont les deux autres,
+    elle est couchée. Le côté où la tourner se décide ensuite au raccord."""
+    res = []
+    for f in fichiers:
+        petit = np.asarray(imaging._ouvrir(Path(f), cote_min=1600).convert("RGB"))
+        c = detourage.contour(petit, imaging.taille_brute(Path(f)), exact=False)
+        vus = set(c.visibles) if c is not None else set()
+        long_, court = ({"gauche", "droite"}, {"haut", "bas"}) if sens == "bas" else ({"haut", "bas"}, {"gauche", "droite"})
+        res.append(1 if court <= vus and not (long_ & vus) else 0)
+    return res if 0 in res else [0] * len(res)       # toutes couchées : c'est le sens de l'œuvre qui est autre
+
+
 def apercu(fichier: Path, cadrage: dict, manuel: bool, sens: str, ref: float | None = None):
     """Aperçu d'une page pour chercher les raccords : papier détouré sur fond clair. `ref` : réduction
     commune à toutes les pages. Renvoie (image, cadrage de la page, réduction)."""

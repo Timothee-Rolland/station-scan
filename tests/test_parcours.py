@@ -486,6 +486,23 @@ def test_fusion_detouree(tmp_path, monkeypatch, sens):
     assert clair.mean() > 0.9999                                    # pas de noir du scanner gardé
 
 
+@pytest.mark.parametrize("tour", ["ROTATE_90", "ROTATE_270"])
+def test_scan_couche_remis_droit(client, tmp_path, tour):
+    """Un scan enregistré couché au milieu d'un leporello est tourné du côté qui raccorde."""
+    from PIL import Image
+    chemins, _ = _scans_leporello(tmp_path)
+    o = client.post("/api/oeuvres", json={"format": "plusieurs"}).json()
+    for i, c in enumerate(chemins):
+        with Image.open(c) as im:
+            im = im.convert("RGB")
+        if i == 1:
+            im = im.transpose(getattr(Image.Transpose, tour))
+        _deposer(client, o["id"], im, tmp_path, f"c{i}.jpg")
+    asm = client.post(f"/api/oeuvres/{o['id']}/assembler").json()["assemblage"]
+    assert asm["fiable"], asm
+    assert [c["quarts"] for c in asm["cadres"]] == [0, 1 if tour == "ROTATE_90" else 3, 0]
+
+
 def test_metadonnees_png(tmp_path):
     from PIL import Image
     from app import imaging, metadonnees

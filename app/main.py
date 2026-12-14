@@ -402,8 +402,21 @@ def _calculer_assemblage(oid: int, parties=None) -> dict:
                                 (oid,)).fetchall()
     # une page décodée à la fois, en réduit ; toutes à l'échelle de la première
     apercus, cadres, ref = [], [], None
-    for p in parties:
-        a, cad, ref = fusion.apercu(Path(p["fichier"]), *_cadrage_choisi(p), sens, ref)
+    couchees = fusion.quarts_des_pages([p["fichier"] for p in parties], sens)
+    for i, p in enumerate(parties):
+        cad, manuel = _cadrage_choisi(p)
+        if couchees[i] and not manuel:   # scan couché : des deux quarts de tour, celui qui raccorde
+            essais = []
+            for q in (1, 3):
+                a, c2, r = fusion.apercu(Path(p["fichier"]), dict(cad, quarts=q, angle=0.0), False, sens, ref)
+                voisine = apercus[-1] if apercus else fusion.apercu(
+                    Path(parties[i + 1]["fichier"]), *_cadrage_choisi(parties[i + 1]), sens, r)[0]
+                j = assemblage.analyser([voisine, a] if apercus else [a, voisine], sens)[0]
+                essais.append((j.points, j.score, q, a, c2, r))
+            *_, q, a, cad, ref = max(essais, key=lambda e: e[:2])
+            log.info("Œuvre %s : scan %s couché, remis droit (%s quart de tour)", oid, p["numero"], q)
+        else:
+            a, cad, ref = fusion.apercu(Path(p["fichier"]), cad, manuel, sens, ref)
         apercus.append(a); cadres.append(cad)
     js = assemblage.analyser(apercus, sens)
     angles = assemblage.angles_parties(js, sens)
