@@ -402,7 +402,7 @@ def _calculer_assemblage(oid: int, parties=None) -> dict:
                                 (oid,)).fetchall()
     # une page décodée à la fois, en réduit ; toutes à l'échelle de la première
     apercus, cadres, ref = [], [], None
-    couchees = fusion.quarts_des_pages([p["fichier"] for p in parties], sens)
+    couchees, vus = fusion.lire_pages([p["fichier"] for p in parties], sens)
     for i, p in enumerate(parties):
         cad, manuel = _cadrage_choisi(p)
         if couchees[i] and not manuel:   # scan couché : des deux quarts de tour, celui qui raccorde
@@ -432,6 +432,7 @@ def _calculer_assemblage(oid: int, parties=None) -> dict:
     imaging._jpeg(image, chemin, 82)
     asm = {"jointures": [vars(j) for j in js], "fiable": all(j.fiable for j in js),
            "douteuses": [i + 1 for i, j in enumerate(js) if not j.fiable],
+           "avertissements": fusion.avertissements(apercus, js, vus, sens),
            "recouvrements": assemblage.recouvrements_retenus(js),
            "largeurs_apercu": [a.width for a in apercus], "hauteurs_apercu": [a.height for a in apercus],
            "apercu": str(chemin), "echelle": ref, "angles": angles, "cadres": cadres,

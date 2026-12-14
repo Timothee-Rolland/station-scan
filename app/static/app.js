@@ -371,6 +371,7 @@
       larg += x.largeur_px / x.dpi * 2.54; haut = Math.max(haut, x.hauteur_px / x.dpi * 2.54);
     });
     if (multi) {
+      (o.assemblage.avertissements || []).forEach(function (t) { ajouterControle(ul, false, t); });
       douteuses.forEach(function (n) {
         ajouterControle(ul, false, "Raccord incertain entre les parties " + n + " et " + (n + 1) +
           " (pas assez de dessin dans la zone commune) : la jointure est estimée, vérifiez-la en zoomant.");

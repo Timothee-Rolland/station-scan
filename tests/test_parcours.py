@@ -535,6 +535,19 @@ def test_scan_couche_remis_droit(client, tmp_path, tour):
     assert [c["quarts"] for c in asm["cadres"]] == [0, 1 if tour == "ROTATE_90" else 3, 0]
 
 
+def test_lot_suspect_signale(client, tmp_path):
+    """Même scan deux fois, puis une page d'une autre œuvre : signalés à l'écran de vérification."""
+    from PIL import Image
+    chemins, _ = _scans_leporello(tmp_path, deforme=False)
+    autre, _, _ = _sur_capot_ouvert(_peinture(2400, 1500, graine=11), doigt=False)
+    o = client.post("/api/oeuvres", json={"format": "plusieurs"}).json()
+    for i, im in enumerate([Image.open(chemins[0]), Image.open(chemins[0]), Image.open(chemins[1]),
+                            Image.open(chemins[2]), autre]):
+        _deposer(client, o["id"], im.convert("RGB"), tmp_path, f"s{i}.jpg")
+    t = client.post(f"/api/oeuvres/{o['id']}/assembler").json()["assemblage"]["avertissements"]
+    assert len(t) == 2 and "1 et 2 montrent la même chose" in t[0] and "4 et 5 ne se raccordent pas" in t[1], t
+
+
 def test_metadonnees_png(tmp_path):
     from PIL import Image
     from app import imaging, metadonnees

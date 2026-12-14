@@ -94,18 +94,38 @@ def cadre_page(contour, fichier, cadrage: dict, manuel: bool, sens: str | None =
     return cad
 
 
-def quarts_des_pages(fichiers, sens: str) -> list[int]:
-    """Quarts de tour à ajouter aux pages enregistrées couchées (balise d'orientation fausse). Une page
-    intérieure dépasse de la vitre dans le sens de l'œuvre : si ses bords visibles sont les deux autres,
-    elle est couchée. Le côté où la tourner se décide ensuite au raccord."""
-    res = []
+def lire_pages(fichiers, sens: str) -> tuple[list[int], list[set]]:
+    """Par page : quarts de tour à ajouter si elle est enregistrée couchée, et côtés visibles du papier.
+    Une page intérieure dépasse de la vitre dans le sens de l'œuvre : si ses bords visibles sont les deux
+    autres, elle est couchée. Le côté où la tourner se décide ensuite au raccord."""
+    quarts, vus = [], []
     for f in fichiers:
         petit = np.asarray(imaging._ouvrir(Path(f), cote_min=1600).convert("RGB"))
         c = detourage.contour(petit, imaging.taille_brute(Path(f)), exact=False)
-        vus = set(c.visibles) if c is not None else set()
+        v = set(c.visibles) if c is not None else set()
         long_, court = ({"gauche", "droite"}, {"haut", "bas"}) if sens == "bas" else ({"haut", "bas"}, {"gauche", "droite"})
-        res.append(1 if court <= vus and not (long_ & vus) else 0)
-    return res if 0 in res else [0] * len(res)       # toutes couchées : c'est le sens de l'œuvre qui est autre
+        quarts.append(1 if court <= v and not (long_ & v) else 0)
+        vus.append(v)
+    if 0 not in quarts:                           # toutes couchées : c'est le sens de l'œuvre qui est autre
+        quarts = [0] * len(quarts)
+    return quarts, vus
+
+
+def avertissements(apercus, jointures, vus, sens: str) -> list[str]:
+    """Erreurs de dépôt probables : même scan deux fois, ou deux œuvres dans le même lot."""
+    debut, fin = ("haut", "bas") if sens == "bas" else ("gauche", "droite")
+    res = []
+    for i, j in enumerate(jointures):
+        longueur = [a.height if sens == "bas" else a.width for a in apercus[i:i + 2]]
+        a, b = (np.asarray(im.convert("L").resize((160, 60)), np.float32) for im in apercus[i:i + 2])
+        pareil = abs(longueur[0] - longueur[1]) < 0.03 * max(longueur) and np.corrcoef(a.ravel(), b.ravel())[0, 1] > 0.97
+        if pareil or (j.fiable and j.recouvrement > 0.93 * min(longueur)):
+            res.append(f"Les parties {i + 1} et {i + 2} montrent la même chose : le même scan a sans doute "
+                       "été déposé deux fois. Supprimez-en une.")
+        elif not j.fiable and (fin in vus[i] or debut in vus[i + 1]):
+            ou = f"la partie {i + 1} montre la fin du papier" if fin in vus[i] else f"la partie {i + 2} montre le début du papier"
+            res.append(f"Les parties {i + 1} et {i + 2} ne se raccordent pas, et {ou} : ce sont peut-être deux œuvres différentes.")
+    return res
 
 
 def apercu(fichier: Path, cadrage: dict, manuel: bool, sens: str, ref: float | None = None):

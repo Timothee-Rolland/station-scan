@@ -271,6 +271,23 @@ def _fin(img: np.ndarray, cote: str, courbe: np.ndarray, strict: bool, bouts, do
     return cv2.GaussianBlur(m[None].astype(np.float32), (0, 0), 4)[0]
 
 
+def _eplucher(v: np.ndarray, m: np.ndarray) -> np.ndarray:
+    """Fin liseré de couverture resté au ras du bord : sombre et gris neutre, devant du papier clair ou
+    de la peinture teintée. Le bord avance d'autant (22 px au plus)."""
+    import cv2
+    H, W = v.shape[:2]
+    prof = np.arange(0, 36)
+    lig = np.clip(np.ceil(m).astype(np.int32)[:, None] + prof[None], 0, H - 1)
+    Z = cv2.blur(v[lig, np.arange(W)[:, None]], (1, 41))      # moyenne le long du bord : efface les fils
+    g, t = Z.max(-1).astype(np.int16), (Z.max(-1) - Z.min(-1)).astype(np.int16)
+    n = np.cumprod((g < 85) & (t <= 9), axis=1).sum(1)
+    dedans = np.minimum(n[:, None] + np.arange(4, 12)[None], len(prof) - 1)
+    x = np.arange(W)[:, None]
+    vrai = (n >= 2) & (n <= 22) & ((np.median(g[x, dedans], 1) > 95) | (np.median(t[x, dedans], 1) >= 14))
+    n = _combler(_mediane(np.where(vrai, n, np.where(n < 2, 0, np.nan)), 61, 2))
+    return m + cv2.GaussianBlur(np.nan_to_num(n)[None].astype(np.float32), (0, 0), 6)[0]
+
+
 def _remplir(m, f, v, doigt, couverture):
     """Encoche (bord `m` en retrait de son enveloppe `f`) rebouchée seulement si c'est de la
     peinture sombre : pas de vraie marche de clarté au bord trouvé, et plus clair que le fond."""
@@ -362,6 +379,8 @@ def contour(img: np.ndarray, taille: tuple[int, int] | None = None, exact: bool 
         l = agrandir(c, largeur / k)
         part = cv2.GaussianBlur((l > 8).astype(np.float32)[None], (0, 0), 25)[0]
         fins[c] = fins[c] * (1 - part) + calcul(c, cotes[c] + l, True) * part
+    if couvertures and exact and taille is None:
+        fins = {c: _eplucher(_vue(img, c), v) for c, v in fins.items()}
     cotes = fins
     limites = {}
     for c in COTES:
