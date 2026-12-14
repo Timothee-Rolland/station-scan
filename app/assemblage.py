@@ -28,10 +28,16 @@ class Jointure:
     dy: int             # décalage vertical de la partie suivante
     score: float        # ressemblance dans la zone commune (0 à 1)
     points: int = 0     # points de détail concordants (appariement + RANSAC), 0 si non utilisé
-    angle: float = 0.0  # rotation relative mesurée par l'appariement, en degrés (information)
+    angle: float = 0.0  # rotation relative mesurée par l'appariement, en degrés
+    echelle: float = 1.0  # rapport de taille de la partie de droite (papier qui a un peu bougé)
+    rx: float = 0.0     # recouvrement et décalage exacts (au dixième de pixel), pour la pleine définition
+    ry: float = 0.0
+    sans_detail: bool = False   # rien à apparier : une ressemblance de papier blanc ne prouve rien
 
     @property
     def fiable(self) -> bool:
+        if self.sans_detail:
+            return False
         return self.score >= SCORE_MIN or self.points >= POINTS_MIN
 
 
@@ -82,6 +88,8 @@ def trouver_jointure(gauche: Image.Image, droite: Image.Image) -> Jointure:
         autre = _trouver_jointure(gauche, droite, maxi)
         if autre.score > best.score:
             best = autre
+    if pts is not None and pts.points < 8:   # OpenCV n'a trouvé aucun détail commun
+        best.sans_detail = True
     return best
 
 
@@ -111,6 +119,8 @@ def _par_points(gauche: Image.Image, droite: Image.Image) -> Jointure | None:
     if M is None:
         return Jointure(0, 0, -1.0)
     n = int(inl.sum())
+    if n < 8:
+        return Jointure(0, 0, -1.0, n)
     echelle = float(np.hypot(M[0, 0], M[1, 0]))
     angle = float(np.degrees(np.arctan2(M[1, 0], M[0, 0])))
     tx, ty = float(M[0, 2]), float(M[1, 2])   # position du coin haut gauche de `droite` dans `gauche`
@@ -118,14 +128,16 @@ def _par_points(gauche: Image.Image, droite: Image.Image) -> Jointure | None:
     # pas celui du coin (sinon 3 à 5 mm d'écart sur la couture)
     s = np.sin(np.radians(angle))
     rec0 = A.shape[1] - tx
-    rec = int(round(rec0 + s * B.shape[0] / 2))
-    dy = int(round(ty + s * rec0 / 2))
+    rx = rec0 + s * B.shape[0] / 2
+    ry = ty + s * rec0 / 2
+    rec, dy = int(round(rx)), int(round(ry))
     dy_max = (2 * DY_MAX if n >= POINTS_MIN else DY_MAX) * max(A.shape[0], B.shape[0])
     plausible = (abs(echelle - 1) < 0.02 and abs(angle) < 3 and 10 <= rec < min(A.shape[1], B.shape[1])
                  and abs(dy) <= dy_max)
     if not plausible:
         return Jointure(0, 0, -1.0)
-    return Jointure(rec, dy, _score_zone(gauche, droite, rec, dy), n, round(angle, 2))
+    return Jointure(rec, dy, _score_zone(gauche, droite, rec, dy), n, round(angle, 3), round(echelle, 5),
+                    round(rx, 2), round(ry, 2))
 
 
 def _score_zone(gauche: Image.Image, droite: Image.Image, rec: int, dy: int) -> float:
@@ -248,7 +260,7 @@ def assembler(images: list[Image.Image], jointures: list[Jointure], echelles: li
               sens: str = "droite", coutures_: list | None = None) -> Image.Image:
     """Assemble en pleine définition. `echelles[i]` = taille réelle / taille de l'aperçu de la partie i."""
     imgs = [_vers_horizontal(im, sens) for im in images]
-    js = [Jointure(round(j.recouvrement * echelles[i + 1]), round(j.dy * echelles[i + 1]), j.score, j.points)
+    js = [_a_l_echelle(j, echelles[i + 1])
           for i, j in enumerate(jointures)]
     pos = positions([im.size for im in imgs], js)
     masques = None
@@ -270,7 +282,7 @@ def assembler_fichiers(chemins: list, tailles: list[tuple[int, int]], jointures:
     coupes = coupes or [(0.0, 1.0)] * len(chemins)
     tailles = [_coupee(t, c, sens) for t, c in zip(tailles, coupes)]
     horiz = [(h, w) if sens == "bas" else (w, h) for w, h in tailles]
-    js = [Jointure(round(j.recouvrement * echelles[i + 1]), round(j.dy * echelles[i + 1]), j.score, j.points)
+    js = [_a_l_echelle(j, echelles[i + 1])
           for i, j in enumerate(jointures)]
     pos = positions(horiz, js)
     recs = recouvrements_retenus(js)
@@ -338,7 +350,7 @@ def assembler_pleine_def(chemins: list, tailles: list[tuple[int, int]], jointure
     coupes = coupes or [(0.0, 1.0)] * len(chemins)
     tailles = [_coupee(t, c, sens) for t, c in zip(tailles, coupes)]
     horiz = [(h, w) if sens == "bas" else (w, h) for w, h in tailles]
-    js = [Jointure(round(j.recouvrement * echelles[i + 1]), round(j.dy * echelles[i + 1]), j.score, j.points)
+    js = [_a_l_echelle(j, echelles[i + 1])
           for i, j in enumerate(jointures)]
     pos = positions(horiz, js)
     recs = recouvrements_retenus(js)
@@ -435,11 +447,14 @@ def angles_parties(jointures: list[Jointure], sens: str = "droite") -> list[floa
     return [round(c - moy, 3) for c in cumul]
 
 
-def tourner_partie(img: Image.Image, angle: float) -> Image.Image:
-    """Applique angles_parties() à une partie (cadre agrandi, coins remplis du fond clair)."""
-    if abs(angle) < 0.02:
-        return img
-    return img.rotate(-angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=FOND)
+def tourner_partie(img: Image.Image, angle: float, echelle: float = 1.0, fond=FOND) -> Image.Image:
+    """Applique angles_parties() et echelles_parties() à une partie (cadre agrandi, coins remplis)."""
+    if abs(angle) >= 0.02:
+        img = img.rotate(-angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=fond)
+    if abs(echelle - 1) >= 1e-4:
+        img = img.resize((max(1, round(img.width * echelle)), max(1, round(img.height * echelle))),
+                         Image.Resampling.LANCZOS)
+    return img
 
 
 def dy_retenu(j: Jointure) -> int:
@@ -489,3 +504,21 @@ def masque_couture(couture: list[int], largeur: int, hauteur: int) -> np.ndarray
     if len(c) < hauteur:
         c = np.concatenate((c, np.full(hauteur - len(c), c[-1] if len(c) else 0)))
     return np.where(np.arange(largeur)[None, :] >= c[:, None], 255, 0).astype(np.uint8)
+
+
+def _a_l_echelle(j: Jointure, e: float) -> Jointure:
+    """Raccord reporté en pleine définition, à partir des valeurs exactes quand on les a."""
+    rec = j.rx if (j.rx and (j.fiable or j.score >= 0.5)) else j.recouvrement
+    dy = j.ry if (j.rx and (j.fiable or j.score >= 0.5)) else j.dy
+    return Jointure(round(rec * e), round(dy * e), j.score, j.points, j.angle, j.echelle,
+                    sans_detail=j.sans_detail)
+
+
+def echelles_parties(jointures: list[Jointure]) -> list[float]:
+    """Comme angles_parties, pour la taille : un papier qui a un peu bougé entre deux scans (0,5 %)
+    décale sinon la couture de plusieurs dixièmes de millimètre d'un bord à l'autre."""
+    cumul = [1.0]
+    for j in jointures:
+        cumul.append(cumul[-1] * (j.echelle if j.points >= POINTS_MIN else 1.0))
+    moy = float(np.exp(np.mean(np.log(cumul))))
+    return [round(c / moy, 5) for c in cumul]

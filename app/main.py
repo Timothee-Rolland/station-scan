@@ -393,18 +393,21 @@ def _calculer_assemblage(oid: int) -> dict:
     ref = parties[0]["largeur_px"] / apercus[0].width
     apercus = [a.resize((max(1, round(p["largeur_px"] / ref)), max(1, round(p["hauteur_px"] / ref))))
                for a, p in zip(apercus, parties)]
-    def preparer(imgs, angles):
-        """Pages remises parallèles, puis bandes sombres (fond du scanner ouvert, doigts) coupées."""
-        imgs = [assemblage.tourner_partie(a, ang) for a, ang in zip(imgs, angles)]
-        cps = assemblage.coupes_sombres(imgs, sens)
+    def preparer(imgs, angles, echelles):
+        """Pages remises parallèles et à la même taille, puis bandes sombres (fond du scanner ouvert,
+        doigts) coupées. Les coupes se mesurent avec des coins remplis de noir : remplis du fond
+        clair, ils feraient passer le haut et le bas pour du papier."""
+        cps = [assemblage.coupes_sombres([assemblage.tourner_partie(a, ang, e, fond=(0, 0, 0))], sens)[0]
+               for a, ang, e in zip(imgs, angles, echelles)]
+        imgs = [assemblage.tourner_partie(a, ang, e) for a, ang, e in zip(imgs, angles, echelles)]
         return [a.crop(assemblage._boite_coupe(a.size, c, sens)) for a, c in zip(imgs, cps)], cps
 
-    angles = [0.0] * len(apercus)
-    prets, coupes = preparer(apercus, angles)
+    angles, echelles = [0.0] * len(apercus), [1.0] * len(apercus)
+    prets, coupes = preparer(apercus, angles, echelles)
     js = assemblage.analyser(prets, sens)
-    angles = assemblage.angles_parties(js, sens)
-    if any(abs(x) >= 0.02 for x in angles):   # deuxième passe sur les pages redressées
-        prets, coupes = preparer(apercus, angles)
+    angles, echelles = assemblage.angles_parties(js, sens), assemblage.echelles_parties(js)
+    if any(abs(x) >= 0.02 for x in angles) or any(abs(e - 1) >= 1e-4 for e in echelles):
+        prets, coupes = preparer(apercus, angles, echelles)   # deuxième passe sur les pages corrigées
         js = assemblage.analyser(prets, sens)
     apercus = prets
     traces = assemblage.coutures(apercus, js, sens)
@@ -416,7 +419,7 @@ def _calculer_assemblage(oid: int) -> dict:
            "douteuses": [i + 1 for i, j in enumerate(js) if not j.fiable],
            "recouvrements": assemblage.recouvrements_retenus(js),
            "largeurs_apercu": [a.width for a in apercus], "hauteurs_apercu": [a.height for a in apercus],
-           "apercu": str(chemin), "coupes": coupes, "echelle": ref, "angles": angles,
+           "apercu": str(chemin), "coupes": coupes, "echelle": ref, "angles": angles, "echelles": echelles,
            "coutures": traces}
     with db.tx() as c:
         c.execute("UPDATE oeuvres SET assemblage=? WHERE id=?", (json.dumps(asm), oid))
@@ -564,15 +567,16 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         del img
     else:
         asm = json.loads(o_brut["assemblage"]) if o_brut["assemblage"] else None
-        if not asm or "coutures" not in asm:   # absent, ou calculé par une ancienne version
+        if not asm or "echelles" not in asm:   # absent, ou calculé par une ancienne version
             asm = _calculer_assemblage(oid)
         chemins, tailles = [], []
         for p in parties:   # une partie à la fois en mémoire : le Pi n'a que 1 Go
             _etape(oid, f"Scan {p['numero']} sur {len(parties)}")
             ctrl = json.loads(p["controles"])
             img = imaging.recadrer(Path(p["fichier"]), ctrl["_cadrage"])
-            angle = (asm.get("angles") or [0.0] * len(parties))[parties.index(p)]
-            img = assemblage.tourner_partie(img, angle)   # parallèle aux autres parties
+            k = parties.index(p)
+            img = assemblage.tourner_partie(img, (asm.get("angles") or [0.0] * len(parties))[k],
+                                            (asm.get("echelles") or [1.0] * len(parties))[k])
             partie = f"partie {p['numero']} sur {len(parties)}"
             base = f"{code}-p{p['numero']}"
             chemin = rangement.partie(arch, lib, p["numero"])

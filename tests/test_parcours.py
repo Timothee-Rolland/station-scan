@@ -360,3 +360,22 @@ def test_pages_de_travers_remises_paralleles():
     angles = A.angles_parties(A.analyser(parties))
     js = A.analyser([A.tourner_partie(p, a) for p, a in zip(parties, angles)])
     assert all(j.fiable and abs(j.angle) < 0.05 and j.score > 0.95 for j in js), js
+
+
+def test_echelle_et_papier_blanc():
+    """Un papier qui a un peu bougé (0,6 %) est remis à la taille des autres ; du papier blanc sans
+    détail commun n'est jamais annoncé comme un raccord sûr."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    from app import assemblage as A
+    rng = np.random.default_rng(4)
+    grand = Image.fromarray((rng.random((900, 3000, 3)) * 255).astype("uint8")).filter(ImageFilter.GaussianBlur(2))
+    milieu = grand.crop((900, 0, 2100, 900))
+    milieu = milieu.resize((round(1200 * 1.006), round(900 * 1.006)), Image.Resampling.LANCZOS)
+    parties = [grand.crop((0, 0, 1200, 900)), milieu, grand.crop((1800, 0, 3000, 900))]
+    js = A.analyser(parties)
+    ech = A.echelles_parties(js)
+    js2 = A.analyser([A.tourner_partie(p, 0, e) for p, e in zip(parties, ech)])
+    assert all(abs(j.echelle - 1) < 0.002 and j.score > 0.95 for j in js2), js2
+    blanc = Image.new("RGB", (1200, 900), (245, 244, 240))
+    assert not A.trouver_jointure(blanc, blanc.copy()).fiable
