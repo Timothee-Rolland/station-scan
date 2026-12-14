@@ -600,7 +600,7 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
     """Remplit le dossier d'une œuvre : scans d'origine intacts, parties recadrées, œuvre entière,
     versions web et fiches. Une seule image en pleine définition en mémoire à la fois."""
     d = metadonnees.description(fiche)
-    _etape(oid, "Copie des scans d'origine")
+    _etape(oid, "Copie des scans d'origine" if copier_origines else "Calcul des raccords")
     for p in (parties if copier_origines else []):   # copies exactes des fichiers du scanner : ni recadrage, ni recompression
         src = Path(p["fichier"])
         n = f" {p['numero']}" if len(parties) > 1 else ""
@@ -617,6 +617,7 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
     else:
         asm = json.loads(o_brut["assemblage"]) if o_brut["assemblage"] else None
         if not asm or asm.get("version") != VERSION_ASSEMBLAGE:   # absent, ou d'une ancienne version
+            _etape(oid, "Calcul des raccords")
             asm = _calculer_assemblage(oid, parties)
         chemins, tailles = [], []
         for p in parties:   # une partie à la fois en mémoire : le Pi n'a que 1 Go
