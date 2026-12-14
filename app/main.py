@@ -463,6 +463,7 @@ def valider(oid: int):
             _enregistrements[oid] = {"etat": "erreur", "message": f"L'enregistrement a échoué ({e})"}
         finally:
             _verrou_validation.release()
+            _rendre_memoire()
 
     threading.Thread(target=travail, name=f"enregistrement-{oid}", daemon=True).start()
     return lire(oid)
@@ -470,6 +471,17 @@ def valider(oid: int):
 
 _verrou_validation = threading.Lock()
 _enregistrements: dict[int, dict] = {}   # œuvre → avancement de l'enregistrement en cours ou dernière erreur
+
+
+def _rendre_memoire() -> None:
+    """Rend au système la mémoire des grosses images (sinon elle reste en swap sur le Pi)."""
+    import ctypes
+    import gc
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):   # pas Linux/glibc (Mac de test)
+        pass
 
 
 def _etape(oid: int, texte: str) -> None:
