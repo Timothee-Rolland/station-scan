@@ -24,6 +24,22 @@ def attendre(client, oid):
     raise AssertionError("scan trop long")
 
 
+
+def valider(client, oid, delai=120):
+    """L'enregistrement tourne en tâche de fond : on suit l'œuvre jusqu'à ce qu'il soit fini."""
+    import time
+    r = client.post(f"/api/oeuvres/{oid}/valider")
+    assert r.status_code == 200, r.text
+    fin = time.time() + delai
+    while time.time() < fin:
+        o = client.get(f"/api/oeuvres/{oid}").json()
+        if o["etat"] == "validee":
+            return o
+        if o.get("enregistrement") and o["enregistrement"]["etat"] == "erreur":
+            raise AssertionError(o["enregistrement"]["message"])
+        time.sleep(0.2)
+    raise AssertionError("enregistrement trop long")
+
 def test_parcours_simple(client):
     ref = client.get("/api/referentiel").json()
     acry = next(t for t in ref["techniques"] if t["nom"] == "Acrylique")
@@ -36,7 +52,7 @@ def test_parcours_simple(client):
     p = o["parties"][0]
     assert p["etat"] == "pret" and set(p["controles"]) == {"nettete", "lumiere", "bords"}
     assert client.get(p["apercu"]).status_code == 200
-    v = client.post(f"/api/oeuvres/{o['id']}/valider").json()
+    v = valider(client, o['id'])
     assert v["code"] == "A-VIV-24-001" and v["largeur_cm"] > 5
     assert client.get("/api/catalogue").json()[0]["code"] == "A-VIV-24-001"
     assert client.get(f"/media/web/A-VIV-24-001-480.webp").status_code == 200
@@ -53,7 +69,7 @@ def test_leporello_et_refaire(client):
     client.post(f"/api/oeuvres/{o['id']}/scanner?refaire=2")
     o = attendre(client, o["id"])
     assert [p["numero"] for p in o["parties"]] == [1, 2, 3]
-    v = client.post(f"/api/oeuvres/{o['id']}/valider").json()
+    v = valider(client, o['id'])
     assert v["code"] == "X-XX-001"
 
 
@@ -75,7 +91,7 @@ def test_zoom_pleine_definition(client):
     pid = o["parties"][0]["id"]
     r = client.get(f"/api/parties/{pid}/zone?x0=0.25&y0=0.25&x1=0.5&y1=0.5&largeur=400")
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
-    client.post(f"/api/oeuvres/{o['id']}/valider")
+    valider(client, o['id'])
     assert client.get(f"/api/parties/{pid}/zone?x0=0&y0=0&x1=1&y1=1").status_code == 200
 
 
@@ -87,7 +103,7 @@ def test_metadonnees_dans_les_fichiers(client, tmp_path):
     o = client.post("/api/oeuvres", json={"format": "a3", "serie_id": s["id"], "annee": 1998, "vers": True,
                                           "techniques": [encre["id"]], "titre": "Marée & vent"}).json()
     client.post(f"/api/oeuvres/{o['id']}/scanner"); attendre(client, o["id"])
-    code = client.post(f"/api/oeuvres/{o['id']}/valider").json()["code"]
+    code = valider(client, o['id'])["code"]
     dossier = tmp_path / "archives" / "Vives" / f"Marée & vent - vers 1998 ({code})"
     assert (dossier / "Fiche.txt").read_text().startswith("Marée & vent")
     for f in (dossier / f"Marée & vent - vers 1998 ({code}).jpg", tmp_path / "web" / f"{code}-800.webp"):
@@ -172,7 +188,7 @@ def test_assemblage_leporello(client, tmp_path):
     o = client.post(f"/api/oeuvres/{o['id']}/assembler").json()
     asm = o["assemblage"]
     assert asm["fiable"], asm
-    v = client.post(f"/api/oeuvres/{o['id']}/valider").json()
+    v = valider(client, o['id'])
     lib = f"Sans titre ({v['code']})"
     arch = tmp_path / "archives" / "Sans série" / lib
     with Image.open(arch / f"{lib}.jpg") as im:
@@ -224,7 +240,7 @@ def test_correction_apres_validation(client, tmp_path):
     from PIL import Image
     o = client.post("/api/oeuvres", json={"format": "a3", "titre": "Premier titre", "annee": 2020}).json()
     client.post(f"/api/oeuvres/{o['id']}/scanner"); attendre(client, o["id"])
-    v = client.post(f"/api/oeuvres/{o['id']}/valider").json()
+    v = valider(client, o['id'])
     original = tmp_path / "archives" / "Sans série" / f"Premier titre - 2020 ({v['code']})" / f"Premier titre - 2020 ({v['code']}).jpg"
     assert original.exists()
     avant = original.read_bytes()

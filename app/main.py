@@ -70,6 +70,9 @@ def _oeuvre(c, oid: int) -> dict:
     if asm:
         asm["apercu"] = _url(asm["apercu"])
     o["assemblage"] = asm
+    suivi = _enregistrements.get(oid)
+    o["enregistrement"] = (dict(suivi, duree=int(time.time() - suivi["debut"])) if suivi and "debut" in suivi
+                           else (dict(suivi) if suivi else None))
     if o["serie_id"]:
         s = c.execute("SELECT nom FROM series WHERE id=?", (o["serie_id"],)).fetchone()
         o["serie"] = s["nom"] if s else None
@@ -433,17 +436,45 @@ def changer_sens(oid: int, s: Sens):
 
 @app.post("/api/oeuvres/{oid}/valider")
 def valider(oid: int):
-    # Un seul enregistrement à la fois (gros calculs sur le Pi), et la base n'est pas verrouillée
-    # pendant le travail sur les images : seulement pour lire la fiche puis pour l'enregistrer.
-    if not _verrou_validation.acquire(timeout=1):
-        raise HTTPException(409, "Un enregistrement est déjà en cours, patiente un peu")
-    try:
-        return _valider(oid)
-    finally:
-        _verrou_validation.release()
+    """Lance l'enregistrement en tâche de fond (plusieurs minutes pour un long leporello sur le Pi) :
+    la page suit l'avancement en relisant l'œuvre, et un second clic ne relance rien."""
+    with db.tx() as c:
+        o = _oeuvre(c, oid)
+        if o["etat"] == "validee":
+            return o
+        prets = [p for p in o["parties"] if p["etat"] == "pret"]
+        if not prets or any(p["etat"] != "pret" for p in o["parties"]):
+            raise HTTPException(409, "Il reste un scan en cours ou en erreur")
+    suivi = _enregistrements.get(oid)
+    if suivi and suivi["etat"] == "en_cours":
+        return lire(oid)
+    if not _verrou_validation.acquire(blocking=False):
+        raise HTTPException(409, "Une autre œuvre est en train d'être enregistrée, patiente un peu")
+    _enregistrements[oid] = {"etat": "en_cours", "etape": "Préparation", "debut": time.time()}
+
+    def travail():
+        try:
+            _valider(oid)
+            _enregistrements.pop(oid, None)
+        except HTTPException as e:
+            _enregistrements[oid] = {"etat": "erreur", "message": e.detail}
+        except Exception as e:   # noqa: BLE001 — on le dit à la page au lieu de rester bloqué
+            log.exception("Enregistrement de l'œuvre %s impossible", oid)
+            _enregistrements[oid] = {"etat": "erreur", "message": f"L'enregistrement a échoué ({e})"}
+        finally:
+            _verrou_validation.release()
+
+    threading.Thread(target=travail, name=f"enregistrement-{oid}", daemon=True).start()
+    return lire(oid)
 
 
 _verrou_validation = threading.Lock()
+_enregistrements: dict[int, dict] = {}   # œuvre → avancement de l'enregistrement en cours ou dernière erreur
+
+
+def _etape(oid: int, texte: str) -> None:
+    if oid in _enregistrements:
+        _enregistrements[oid]["etape"] = texte
 
 
 def _valider(oid: int):
@@ -493,6 +524,7 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
     """Remplit le dossier d'une œuvre : scans d'origine intacts, parties recadrées, œuvre entière,
     versions web et fiches. Une seule image en pleine définition en mémoire à la fois."""
     d = metadonnees.description(fiche)
+    _etape(oid, "Copie des scans d'origine")
     for p in parties:   # copies exactes des fichiers du scanner : ni recadrage, ni recompression
         src = Path(p["fichier"])
         n = f" {p['numero']}" if len(parties) > 1 else ""
@@ -512,6 +544,7 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
             asm = _calculer_assemblage(oid)
         chemins, tailles = [], []
         for p in parties:   # une partie à la fois en mémoire : le Pi n'a que 1 Go
+            _etape(oid, f"Scan {p['numero']} sur {len(parties)}")
             ctrl = json.loads(p["controles"])
             img = imaging.recadrer(Path(p["fichier"]), ctrl["_cadrage"])
             partie = f"partie {p['numero']} sur {len(parties)}"
@@ -530,6 +563,7 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         coupes = [tuple(c) for c in asm.get("coupes") or []] or None
         dpi = parties[0]["dpi"]
         original = rangement.original(arch, lib)
+        _etape(oid, "Assemblage en pleine définition")
         plein = assemblage.assembler_pleine_def(
             chemins, tailles, js, [ref] * len(chemins), o_brut["sens"],
             original.with_suffix(".tif"), original, dpi,

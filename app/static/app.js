@@ -386,14 +386,32 @@
       api("POST", "/api/oeuvres/" + oeuvre.id + "/annuler").then(function () { afficher("accueil"); }).catch(alerte);
     });
   };
+  // L'enregistrement tourne sur le Pi en tâche de fond (plusieurs minutes pour un long leporello) :
+  // on suit son avancement ; recharger la page ou recliquer ne relance rien.
   $("btn-valider").onclick = function () {
-    var b = this; b.disabled = true; b.textContent = "Enregistrement…";
-    api("POST", "/api/oeuvres/" + oeuvre.id + "/valider").then(function (o) {
-      oeuvre = o;
-      $("fin-code").textContent = o.code;
-      $("fin-vignette").src = "/media/web/" + o.code + "-480.webp";
-      afficher("fin");
-    }).catch(alerte).then(function () { b.disabled = false; b.textContent = "Valider · œuvre suivante"; });
+    var b = this, id = oeuvre.id;
+    b.disabled = true; b.textContent = "Enregistrement…";
+    function fini() { b.disabled = false; b.textContent = "Valider · œuvre suivante"; }
+    function suivre(o) {
+      if (o.etat === "validee") {
+        oeuvre = o; fini();
+        $("fin-code").textContent = o.code;
+        $("fin-vignette").src = "/media/web/" + o.code + "-480.webp";
+        afficher("fin");
+        return;
+      }
+      var e = o.enregistrement;
+      if (e && e.etat === "erreur") { fini(); alerte(new Error(e.message)); return; }
+      if (e && e.etat === "en_cours") {
+        var m = Math.floor(e.duree / 60), sec = ("0" + (e.duree % 60)).slice(-2);
+        b.textContent = (e.etape || "Enregistrement") + "… " + m + ":" + sec;
+      }
+      setTimeout(function () {
+        // le Pi peut être lent à répondre pendant le calcul : on réessaie sans s'arrêter
+        api("GET", "/api/oeuvres/" + id).then(suivre, function () { suivre(o); });
+      }, 3000);
+    }
+    api("POST", "/api/oeuvres/" + id + "/valider").then(suivre).catch(function (err) { fini(); alerte(err); });
   };
   $("btn-suivante").onclick = function () {
     var garde = oeuvre.serie_id ? oeuvre : {};   // mode série : on garde les choix
