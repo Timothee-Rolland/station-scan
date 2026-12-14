@@ -216,14 +216,18 @@ def rampe(rec: int, largeur: int) -> np.ndarray:
     return r
 
 
-def composer(parties: list[Image.Image], pos: list[tuple[int, int]], recouvrements: list[int]) -> Image.Image:
-    """Colle les parties, avec un fondu linéaire sur chaque zone commune."""
+def composer(parties: list[Image.Image], pos: list[tuple[int, int]], recouvrements: list[int],
+             masques: list | None = None) -> Image.Image:
+    """Colle les parties : chaque partie recouvre la précédente à droite de sa couture (`masques`,
+    un par partie à partir de la 2e), ou à défaut après un fondu court au milieu de la zone commune."""
     W = max(x + p.width for p, (x, _) in zip(parties, pos))
     H = max(y + p.height for p, (_, y) in zip(parties, pos))
     toile = Image.new("RGB", (W, H), FOND)
     for i, (p, xy) in enumerate(zip(parties, pos)):
         rec = recouvrements[i - 1] if i > 0 else 0
-        if rec > 0:
+        if masques and i > 0 and masques[i - 1] is not None:
+            toile.paste(p.convert("RGB"), xy, masques[i - 1])
+        elif rec > 0:
             masque = Image.fromarray(np.tile(rampe(rec, p.width), (p.height, 1)), "L")
             toile.paste(p.convert("RGB"), xy, masque)
         else:
@@ -241,13 +245,17 @@ def analyser(apercus: list[Image.Image], sens: str = "droite") -> list[Jointure]
 
 
 def assembler(images: list[Image.Image], jointures: list[Jointure], echelles: list[float],
-              sens: str = "droite") -> Image.Image:
+              sens: str = "droite", coutures_: list | None = None) -> Image.Image:
     """Assemble en pleine définition. `echelles[i]` = taille réelle / taille de l'aperçu de la partie i."""
     imgs = [_vers_horizontal(im, sens) for im in images]
     js = [Jointure(round(j.recouvrement * echelles[i + 1]), round(j.dy * echelles[i + 1]), j.score, j.points)
           for i, j in enumerate(jointures)]
     pos = positions([im.size for im in imgs], js)
-    out = composer(imgs, pos, recouvrements_retenus(js))
+    masques = None
+    if coutures_:
+        masques = [Image.fromarray(masque_couture(c, im.width, im.height)).filter(ImageFilter.BoxBlur(1))
+                   for c, im in zip(coutures_, imgs[1:])]
+    out = composer(imgs, pos, recouvrements_retenus(js), masques)
     return out.transpose(Image.Transpose.TRANSPOSE) if sens == "bas" else out
 
 
@@ -316,7 +324,8 @@ def bords_sombres(img: Image.Image, seuil: int = 60, part: float = 0.6,
 
 def assembler_pleine_def(chemins: list, tailles: list[tuple[int, int]], jointures: list[Jointure],
                          echelles: list[float], sens: str, p_tiff, p_jpeg, dpi: int,
-                         xmp: bytes = b"", icc: bytes = b"", coupes: list | None = None) -> tuple[tuple[int, int], float] | None:
+                         xmp: bytes = b"", icc: bytes = b"", coupes: list | None = None,
+                         coutures_: list | None = None, tailles_apercu: list | None = None) -> tuple[tuple[int, int], float] | None:
     """Assemble en pleine définition avec libvips, qui travaille par bandes : quelques dizaines de Mo
     de mémoire, même pour un leporello de plusieurs mètres. Écrit un TIFF sans perte en pleine
     définition (seulement si l'œuvre dépasse la limite du JPEG) et un JPEG, réduit si besoin.
@@ -349,10 +358,22 @@ def assembler_pleine_def(chemins: list, tailles: list[tuple[int, int]], jointure
         if sens == "bas":
             x, y = y, x
         rec = recs[i - 1] if i > 0 else 0
-        long_ = p.height if sens == "bas" else p.width
-        ligne = pyvips.Image.new_from_memory(rampe(rec, long_).tobytes(), long_, 1, 1, "uchar")
-        masque = (ligne.rot90().replicate(p.width, 1) if sens == "bas"
-                  else ligne.replicate(1, p.height))   # fondu court, au milieu de la zone commune
+        if i > 0 and coutures_ and tailles_apercu:
+            # couture tracée sur l'aperçu, agrandie à la pleine définition, bord adouci (~16 px)
+            wa, ha = tailles_apercu[i]
+            if sens == "bas":
+                wa, ha = ha, wa
+            m = masque_couture(coutures_[i - 1], wa, ha)
+            masque = pyvips.Image.new_from_memory(m.tobytes(), wa, ha, 1, "uchar")
+            if sens == "bas":
+                masque = masque.rot90().flip("horizontal")      # transposition
+            masque = masque.resize(p.width / masque.width, vscale=p.height / masque.height, kernel="linear")
+            masque = masque.embed(0, 0, p.width, p.height, extend="copy").gaussblur(6).cast("uchar")
+        else:
+            long_ = p.height if sens == "bas" else p.width
+            ligne = pyvips.Image.new_from_memory(rampe(rec, long_).tobytes(), long_, 1, 1, "uchar")
+            masque = (ligne.rot90().replicate(p.width, 1) if sens == "bas"
+                      else ligne.replicate(1, p.height))   # fondu court, au milieu de la zone commune
         p = p.embed(x, y, W, H, extend="black")
         masque = masque.embed(x, y, W, H, extend="black")
         toile = masque.ifthenelse(p, toile, blend=True)
@@ -419,3 +440,52 @@ def tourner_partie(img: Image.Image, angle: float) -> Image.Image:
     if abs(angle) < 0.02:
         return img
     return img.rotate(-angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=FOND)
+
+
+def dy_retenu(j: Jointure) -> int:
+    return j.dy if (j.fiable or j.score >= 0.5) else 0
+
+
+def coutures(apercus: list[Image.Image], jointures: list[Jointure], sens: str = "droite") -> list[list[int]]:
+    """Pour chaque raccord, le tracé de la couture dans la partie de droite (abscisse par ligne) :
+    le chemin, d'un bord à l'autre, où les deux scans se ressemblent le plus. Il contourne les
+    motifs qui ne se superposent pas parfaitement (papier gondolé près d'un pli) au lieu de les
+    couper en deux. Calculé sur les aperçus, reporté à l'échelle en pleine définition."""
+    imgs = [_vers_horizontal(a, sens) for a in apercus]
+    res = []
+    for A_img, B_img, j, rec in zip(imgs, imgs[1:], jointures, recouvrements_retenus(jointures)):
+        LA, LB = _lisse(A_img), _lisse(B_img)
+        hB = LB.shape[0]
+        if rec < 12:
+            res.append([max(0, rec // 2)] * hB)
+            continue
+        dy = dy_retenu(j)
+        cout = np.zeros((hB, rec), dtype=np.float32)
+        ya = np.arange(hB) + dy
+        ok = (ya >= 0) & (ya < LA.shape[0])
+        cout[ok] = np.abs(LA[ya[ok], LA.shape[1] - rec:] - LB[ok, :rec])
+        marge = max(2, rec // 10)            # ne pas coller au bord de l'une des pages
+        cout[:, :marge] += 1e3; cout[:, -marge:] += 1e3
+        # programmation dynamique : chemin de coût minimal, un pas de côté au plus par ligne
+        cumul = cout.copy()
+        for y in range(1, hB):
+            prec = cumul[y - 1]
+            gauche = np.concatenate(([np.inf], prec[:-1]))
+            droite = np.concatenate((prec[1:], [np.inf]))
+            cumul[y] += np.minimum(np.minimum(gauche, prec), droite)
+        x = int(np.argmin(cumul[-1]))
+        chemin = [x]
+        for y in range(hB - 2, -1, -1):
+            lo, hi = max(0, x - 1), min(rec, x + 2)
+            x = lo + int(np.argmin(cumul[y, lo:hi]))
+            chemin.append(x)
+        res.append(chemin[::-1])
+    return res
+
+
+def masque_couture(couture: list[int], largeur: int, hauteur: int) -> np.ndarray:
+    """Masque (0/255) de la partie de droite, en repère horizontal : visible à droite de la couture."""
+    c = np.asarray(couture, dtype=np.float32)[:hauteur]
+    if len(c) < hauteur:
+        c = np.concatenate((c, np.full(hauteur - len(c), c[-1] if len(c) else 0)))
+    return np.where(np.arange(largeur)[None, :] >= c[:, None], 255, 0).astype(np.uint8)

@@ -407,7 +407,8 @@ def _calculer_assemblage(oid: int) -> dict:
         prets, coupes = preparer(apercus, angles)
         js = assemblage.analyser(prets, sens)
     apercus = prets
-    image = assemblage.assembler(apercus, js, [1.0] * len(apercus), sens)
+    traces = assemblage.coutures(apercus, js, sens)
+    image = assemblage.assembler(apercus, js, [1.0] * len(apercus), sens, traces)
     image.thumbnail((2400, 2400))
     chemin = config.WORK_DIR / f"oeuvre-{oid}" / "assemblage-apercu.jpg"
     imaging._jpeg(image, chemin, 82)
@@ -415,7 +416,8 @@ def _calculer_assemblage(oid: int) -> dict:
            "douteuses": [i + 1 for i, j in enumerate(js) if not j.fiable],
            "recouvrements": assemblage.recouvrements_retenus(js),
            "largeurs_apercu": [a.width for a in apercus], "hauteurs_apercu": [a.height for a in apercus],
-           "apercu": str(chemin), "coupes": coupes, "echelle": ref, "angles": angles}
+           "apercu": str(chemin), "coupes": coupes, "echelle": ref, "angles": angles,
+           "coutures": traces}
     with db.tx() as c:
         c.execute("UPDATE oeuvres SET assemblage=? WHERE id=?", (json.dumps(asm), oid))
     return asm
@@ -562,7 +564,7 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         del img
     else:
         asm = json.loads(o_brut["assemblage"]) if o_brut["assemblage"] else None
-        if not asm or "angles" not in asm:   # absent, ou calculé par une ancienne version
+        if not asm or "coutures" not in asm:   # absent, ou calculé par une ancienne version
             asm = _calculer_assemblage(oid)
         chemins, tailles = [], []
         for p in parties:   # une partie à la fois en mémoire : le Pi n'a que 1 Go
@@ -591,7 +593,9 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         plein = assemblage.assembler_pleine_def(
             chemins, tailles, js, [ref] * len(chemins), o_brut["sens"],
             original.with_suffix(".tif"), original, dpi,
-            xmp=metadonnees.xmp(d, dpi), icc=imaging._SRGB, coupes=coupes)
+            xmp=metadonnees.xmp(d, dpi), icc=imaging._SRGB, coupes=coupes,
+            coutures_=asm.get("coutures"),
+            tailles_apercu=list(zip(asm["largeurs_apercu"], asm["hauteurs_apercu"])))
         if plein:   # libvips : pleine définition, par bandes, quelques dizaines de Mo de mémoire
             (W, H), f = plein
             larg, haut = round(W / dpi * 2.54, 1), round(H / dpi * 2.54, 1)
