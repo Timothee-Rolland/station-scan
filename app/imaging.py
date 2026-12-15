@@ -71,36 +71,27 @@ def appliquer(img: Image.Image, cadrage: dict, fond=None) -> Image.Image:
 
 def _plus_grandes_zones(masque: np.ndarray) -> np.ndarray:
     """Garde la plus grande tache, plus les taches proches et assez grandes (morceaux d'un collage),
-    et jette les poussières."""
+    et jette les poussières. (Composantes 4-connexes, calculées par OpenCV.)"""
+    import cv2
     h, w = masque.shape
-    etiq = np.zeros((h, w), dtype=np.int32)
-    tailles, boites = [0], [None]
-    n = 0
-    for y, x in zip(*np.nonzero(masque)):
-        if etiq[y, x]:
-            continue
-        n += 1
-        etiq[y, x] = n
-        file, taille = deque([(y, x)]), 0
-        y0 = y1 = y; x0 = x1 = x
-        while file:
-            cy, cx = file.popleft(); taille += 1
-            y0, y1, x0, x1 = min(y0, cy), max(y1, cy), min(x0, cx), max(x1, cx)
-            for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
-                if 0 <= ny < h and 0 <= nx < w and masque[ny, nx] and not etiq[ny, nx]:
-                    etiq[ny, nx] = n
-                    file.append((ny, nx))
-        tailles.append(taille); boites.append((y0, x0, y1, x1))
-    if n == 0:
+    n, etiq, stats, _ = cv2.connectedComponentsWithStats(masque.astype(np.uint8), connectivity=4)
+    if n <= 1:
         return masque
+    tailles = stats[:, cv2.CC_STAT_AREA].copy()
+    tailles[0] = 0                                   # le fond
     grand = int(np.argmax(tailles))
-    gy0, gx0, gy1, gx1 = boites[grand]
+
+    def boite(i):
+        x, y, bw, bh = stats[i, :4]
+        return y, x, y + bh - 1, x + bw - 1
+
+    gy0, gx0, gy1, gx1 = boite(grand)
     marge = max(h, w) * 0.08
     garder = [grand]
-    for i in range(1, n + 1):
+    for i in range(1, n):
         if i == grand or tailles[i] < max(30, tailles[grand] * 0.01):
             continue
-        y0, x0, y1, x1 = boites[i]
+        y0, x0, y1, x1 = boite(i)
         if x1 >= gx0 - marge and x0 <= gx1 + marge and y1 >= gy0 - marge and y0 <= gy1 + marge:
             garder.append(i)
     return np.isin(etiq, garder)

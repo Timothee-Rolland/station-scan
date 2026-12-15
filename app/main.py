@@ -204,7 +204,18 @@ def _surveiller_dossier() -> None:
         time.sleep(1)
 
 
+def _limiter_arenes() -> None:
+    """Moins de tas mémoire séparés par fil (glibc) : la mémoire rendue revient vraiment au système,
+    au lieu de rester éparpillée puis partir en swap sur le Pi (équivaut à MALLOC_ARENA_MAX=2)."""
+    import ctypes
+    try:
+        ctypes.CDLL("libc.so.6").mallopt(-8, 2)     # M_ARENA_MAX
+    except (OSError, AttributeError):                # pas Linux/glibc (Mac de test)
+        pass
+
+
 def _demarrage() -> None:
+    _limiter_arenes()
     db.init()
     # Après une coupure : un scan interrompu est marqué en erreur, l'appli proposera de le refaire.
     with db.tx() as c:
@@ -649,9 +660,11 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         log.info("Œuvre %s, raccords : %s", oid, bilan)
         _etape(oid, "Assemblage en pleine définition")
         taille = fusion.ecrire(tranches, boite, o_brut["sens"], detoure, dpi)
-        shutil.rmtree(tmp, ignore_errors=True)
         _etape(oid, "Versions web")
-        d = _finir_detoure(fiche, code, detoure, taille, dpi)
+        petit = fusion.reduite_tranches(tranches, boite, o_brut["sens"], 4000)
+        shutil.rmtree(tmp, ignore_errors=True)
+        d = _finir_detoure(fiche, code, detoure, taille, dpi, petit)
+        del petit
         fiche["raccords"] = bilan
     _copier_web(arch, lib, code, (2000, 800))
     if not fiche.get("validee_le"):
@@ -659,13 +672,13 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
     _ecrire_fiches(arch, fiche, d)
 
 
-def _finir_detoure(fiche: dict, code: str, detoure: Path, taille, dpi: int) -> dict:
+def _finir_detoure(fiche: dict, code: str, detoure: Path, taille, dpi: int, petit=None) -> dict:
     """Dimensions mesurées sur l'image détourée, métadonnées et versions web."""
     fiche.update(largeur_cm=round(taille[0] / dpi * 2.54, 1), hauteur_cm=round(taille[1] / dpi * 2.54, 1))
     d = metadonnees.description(fiche)
     metadonnees.reecrire_png(detoure, metadonnees.exif(d, dpi).tobytes(), metadonnees.xmp(d, dpi),
                              imaging._SRGB, dpi)
-    imaging.versions_web(fusion.reduite(detoure, 4000), config.WEB_DIR, code,
+    imaging.versions_web(petit if petit is not None else fusion.reduite(detoure, 4000), config.WEB_DIR, code,
                          exif=metadonnees.exif(d, dpi), xmp=metadonnees.xmp(d, dpi))
     return d
 

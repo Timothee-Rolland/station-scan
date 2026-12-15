@@ -16,6 +16,8 @@ Tout se calcule « à l'horizontale » : pour une œuvre en hauteur (sens « bas
 from __future__ import annotations
 
 import logging
+import threading
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -99,14 +101,37 @@ def cadre_page(contour, fichier, cadrage: dict, manuel: bool, sens: str | None =
     return cad
 
 
+_contours: "OrderedDict[tuple, object]" = OrderedDict()
+_verrou_contours = threading.Lock()
+
+
+def contour_reduit(fichier):
+    """Contour du papier lu sur le scan réduit (aperçus, alertes, sens des pages). Gardé en mémoire :
+    l'alerte du scan suivant et le calcul des raccords le réutilisent au lieu de le refaire."""
+    f = Path(fichier)
+    st = f.stat()
+    cle = (str(f.resolve()), st.st_mtime_ns, st.st_size)
+    with _verrou_contours:
+        if cle in _contours:
+            _contours.move_to_end(cle)
+            return _contours[cle]
+    petit = np.asarray(imaging._ouvrir(f, cote_min=2 * imaging.APERCU_PX).convert("RGB"))
+    c = detourage.contour(petit, imaging.taille_brute(f), exact=False)
+    del petit
+    with _verrou_contours:
+        _contours[cle] = c
+        while len(_contours) > 64:                # quelques centaines de Ko chacun
+            _contours.popitem(last=False)
+    return c
+
+
 def lire_pages(fichiers, sens: str) -> tuple[list[int], list[set]]:
     """Par page : quarts de tour à ajouter si elle est enregistrée couchée, et côtés visibles du papier.
     Une page intérieure dépasse de la vitre dans le sens de l'œuvre : si ses bords visibles sont les deux
     autres, elle est couchée. Le côté où la tourner se décide ensuite au raccord."""
     quarts, vus = [], []
     for f in fichiers:
-        petit = np.asarray(imaging._ouvrir(Path(f), cote_min=1600).convert("RGB"))
-        c = detourage.contour(petit, imaging.taille_brute(Path(f)), exact=False)
+        c = contour_reduit(f)
         v = set(c.visibles) if c is not None else set()
         long_, court = ({"gauche", "droite"}, {"haut", "bas"}) if sens == "bas" else ({"haut", "bas"}, {"gauche", "droite"})
         quarts.append(1 if court <= v and not (long_ & v) else 0)
@@ -140,14 +165,16 @@ def apercu(fichier: Path, cadrage: dict, manuel: bool, sens: str, ref: float | N
     W0, H0 = imaging.taille_brute(fichier)
     petit = imaging._ouvrir(fichier, cote_min=2 * imaging.APERCU_PX).convert("RGB")
     a = np.asarray(petit)
-    contour = detourage.contour(a, (W0, H0), exact=False)
+    contour = contour_reduit(fichier)
     cad = cadre_page(contour, fichier, cadrage, manuel, sens)
     if contour is not None:          # hors du papier : fond clair, sans quoi le bord noir sert de repère
         a = a.copy()
         kx, ky = W0 / a.shape[1], H0 / a.shape[0]
         x = (np.arange(a.shape[1], dtype=np.float32) + 0.5) * kx
-        for y in range(a.shape[0]):
-            a[y][contour.alpha(x, np.full_like(x, (y + 0.5) * ky)) < 0.5] = assemblage.FOND
+        for y0 in range(0, a.shape[0], 128):      # par paquets de lignes : rapide sans grand tableau
+            ys = (np.arange(y0, min(a.shape[0], y0 + 128), dtype=np.float32) + 0.5) * ky
+            X, Y = np.broadcast_to(x, (len(ys), len(x))), np.broadcast_to(ys[:, None], (len(ys), len(x)))
+            a[y0:y0 + len(ys)][contour.alpha(X, Y) < 0.5] = assemblage.FOND
         petit = Image.fromarray(a)
     w, h = imaging.taille_finale(W0, H0, cad)
     ref = ref or max(1.0, max(w, h) / imaging.APERCU_PX)
@@ -762,8 +789,7 @@ def fusionner(fichiers, cadres, angles, jointures, sens: str, dossier: Path,
     return tr.fichiers, tuple(tr.boite), bilans
 
 
-def ecrire(tranches, boite, sens: str, png: Path, dpi: int) -> tuple[int, int]:
-    """Met les tranches bout à bout dans le PNG transparent, en pleine définition. Renvoie sa taille."""
+def _toile(tranches, boite, sens: str):
     import pyvips
     pyvips.cache_set_max_mem(32 * 1024 * 1024)
     pyvips.cache_set_max_files(len(tranches) + 20)
@@ -772,9 +798,18 @@ def ecrire(tranches, boite, sens: str, png: Path, dpi: int) -> tuple[int, int]:
     for t in ims[1:]:
         toile = toile.join(t, "vertical" if sens == "bas" else "horizontal")
     x0, y0, x1, y1 = boite if sens != "bas" else (boite[1], boite[0], boite[3], boite[2])
-    toile = toile.crop(x0, y0, x1 - x0, y1 - y0)
-    del ims
-    return ecrire_image(toile, png, dpi)
+    return toile.crop(x0, y0, x1 - x0, y1 - y0)
+
+
+def ecrire(tranches, boite, sens: str, png: Path, dpi: int) -> tuple[int, int]:
+    """Met les tranches bout à bout dans le PNG transparent, en pleine définition. Renvoie sa taille."""
+    return ecrire_image(_toile(tranches, boite, sens), png, dpi)
+
+
+def reduite_tranches(tranches, boite, sens: str, cote: int):
+    """Même chose que reduite(png) mais lue dans les tranches non compressées : bien plus rapide que
+    de décompresser tout le PNG (plusieurs minutes sur le Pi)."""
+    return _reduire(_toile(tranches, boite, sens), cote)
 
 
 def detourer(fichier: Path, cadrage: dict, manuel: bool, png: Path, dpi: int):
@@ -811,7 +846,7 @@ def ecrire_image(im, png: Path, dpi: int) -> tuple[int, int]:
     im = _un_seul_fil(im.copy(interpretation="srgb", xres=res, yres=res))
     W, H = im.width, im.height
     tmp = str(png) + ".tmp.png"
-    im.pngsave(tmp, compression=6, filter="sub")
+    im.pngsave(tmp, compression=3, filter="paeth")   # sans perte ; 2 fois plus rapide que 6/sub, pas plus gros
     Path(tmp).replace(png)
     return W, H
 

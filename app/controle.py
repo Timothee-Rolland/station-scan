@@ -61,8 +61,7 @@ def apres_scan(fichier: Path, dpi: int, sens: str = "droite", precedent: tuple |
     """Ce qu'il faut dire à Cécile sur ce scan : {nom: {ok, grave, texte}}, vide si tout va bien.
     `precedent` : (fichier, cadrage) de la partie d'avant."""
     res = {}
-    petit = np.asarray(imaging._ouvrir(Path(fichier), cote_min=2 * imaging.APERCU_PX).convert("RGB"))
-    c = detourage.contour(petit, imaging.taille_brute(Path(fichier)))
+    c = fusion.contour_reduit(fichier)          # gardé : resservira à l'alerte suivante et aux raccords
     vus = set(c.visibles) if c is not None else set()
     if c is not None:
         m = _mains(c)
@@ -72,7 +71,6 @@ def apres_scan(fichier: Path, dpi: int, sens: str = "droite", precedent: tuple |
         if mm > SOULEVEE:
             res["soulevee"] = {"ok": False, "grave": True, "valeur": round(mm, 1),
                                "texte": "Le bout de la page n'était pas à plat sur la vitre : le dessin y est déformé."}
-    del petit
     if precedent:
         f0, cad0 = precedent
         quarts, vus0 = fusion.lire_pages([f0, fichier], sens)
