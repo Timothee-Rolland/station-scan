@@ -428,17 +428,19 @@ def test_couverture_noire_enlevee_sans_la_peinture_sombre():
     assert np.abs(bas - 1900).max() < 8, (bas.min(), bas.max())
 
 
-def test_main_contre_la_vitre():
+@pytest.mark.parametrize("bas_main", [1250, 1700])
+def test_main_contre_la_vitre(bas_main):
     """Une main qui cache le côté droit jusqu'au bord de la vitre : le bord du papier est quand même suivi."""
     import numpy as np
     from app import detourage
     W, H = 3600, 2400
     scan = np.full((H, W, 3), 5, np.uint8)
-    scan[700:1250, 3000:] = (176, 124, 100)
-    scan[300:1900, :3200] = _peinture(3200, 1600)
+    scan[700:bas_main, 3000:] = (120, 84, 70)
+    papier = _peinture(3200, 1600); papier[:, -150:] = 240
+    scan[300:1900, :3200] = papier
     c = detourage.contour(scan)
     assert c is not None and "droite" in c.visibles
-    assert np.abs(np.r_[c.droite[400:650], c.droite[1600:1800]] - 3200).max() < 4
+    assert np.abs(np.r_[c.droite[400:650], c.droite[1780:1840]] - 3200).max() < 4
 
 
 def test_pas_de_detourage_sur_capot_blanc():

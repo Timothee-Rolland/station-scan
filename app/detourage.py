@@ -128,6 +128,10 @@ def _combler(v: np.ndarray) -> np.ndarray:
     return np.interp(np.arange(len(v)), k, v[k]).astype(np.float32) if len(k) else v
 
 
+def _dilater(masque: np.ndarray, n: int) -> np.ndarray:
+    return np.convolve(masque.astype(np.float32), np.ones(2 * n + 1), "same") > 0.5
+
+
 def _droite_robuste(v: np.ndarray, tol: float) -> tuple[np.ndarray, float]:
     """Droite qui passe par le plus de points ; et la part de points qui la suivent."""
     xs = np.flatnonzero(~np.isnan(v))
@@ -147,6 +151,25 @@ def _droite_robuste(v: np.ndarray, tol: float) -> tuple[np.ndarray, float]:
     return np.polyval(P, np.arange(len(v))).astype(np.float32), max(0, meilleur) / len(xs)
 
 
+def _main_devant(v: np.ndarray, r: np.ndarray, k: float) -> bool:
+    """Le côté touche la vitre sur une bonne part, mais à cause d'une main et non du papier : le reste du
+    bord dessine une ligne droite, et ce qui la dépasse est nettement plus sombre que le papier."""
+    colle = r <= max(1, 8 / k)
+    libre = np.flatnonzero(~np.isnan(r) & ~colle & (r < 400 / k))
+    if len(libre) < 0.15 * len(r) or len(libre) < 20:
+        return False
+    d, part = _droite_robuste(np.where(np.isin(np.arange(len(r)), libre), r, np.nan), 12 / k)
+    x = np.flatnonzero(colle)
+    if part < 0.55 or np.median(d[x]) < 40 / k or d[x].min() < 20 / k or d[x].max() > v.shape[0] - 80 / k:
+        return False
+    g = v.max(-1)
+    lire = lambda y: g[np.clip(np.rint(y).astype(int), 0, len(g) - 1), x].astype(np.float32)
+    avant = np.median([lire(d[x] * q) for q in (0.3, 0.5, 0.7)], axis=0)
+    apres = np.median([lire(d[x] + q / k) for q in (20, 35, 50)], axis=0)
+    papier = apres > 95                           # la main peut aussi dépasser au-dessus ou au-dessous du papier
+    return papier.sum() > 0.05 * len(r) and float((avant < 0.75 * apres)[papier].mean()) > 0.8
+
+
 def _grossier(petit: np.ndarray, cote: str, strict: bool, k: float, mains=None):
     """Bord approché (px de l'image réduite) : (courbe, part sûre, dépasse de la vitre ?, doigts).
     `mains` : doigts déjà repérés par le premier passage (le passage strict confond peinture et doigts)."""
@@ -157,7 +180,8 @@ def _grossier(petit: np.ndarray, cote: str, strict: bool, k: float, mains=None):
     vus = ~np.isnan(r)
     if vus.sum() < 0.2 * len(r):
         return None, 0.0, False, None
-    if (r[vus] <= max(1, 8 / k)).mean() > 0.4:
+    main = (r[vus] <= max(1, 8 / k)).mean() > 0.4
+    if main and not _main_devant(v[e:h], r, k):
         return None, 1.0, True, None
     colle = r <= max(1, 8 / k)      # une main posée contre la vitre : elle ne doit pas attirer la droite
     r += e
@@ -173,8 +197,13 @@ def _grossier(petit: np.ndarray, cote: str, strict: bool, k: float, mains=None):
     else:
         doigts = bosse = mains
     sur &= ~bosse
-    c = _mediane(np.where(sur, r, np.nan), round(120 / k), 2)
-    return _combler(c), float((sur | doigts)[vus].mean()), False, doigts
+    sure = sur | doigts
+    if main:           # au bord de la main les points glissent vers elle ; derrière, le bord suit la pente
+        sur &= ~_dilater(colle, round(160 / k)) | (np.abs(r - droite) < 12 / k)
+        c = _combler(_mediane(np.where(sur, r - droite, np.nan), round(120 / k), 2)) + droite
+    else:
+        c = _combler(_mediane(np.where(sur, r, np.nan), round(120 / k), 2))
+    return c, float(sure[vus].mean()), False, doigts
 
 
 def _fin(img: np.ndarray, cote: str, courbe: np.ndarray, strict: bool, bouts, doigts: np.ndarray) -> np.ndarray:
@@ -269,6 +298,55 @@ def _fin(img: np.ndarray, cote: str, courbe: np.ndarray, strict: bool, bouts, do
         m = np.where(coin, m, _remplir(m, ferme(m, 801), v, doigt, False)).astype(np.float32)
         m = _mediane(m, 41, 2)
     return cv2.GaussianBlur(m[None].astype(np.float32), (0, 0), 4)[0]
+
+
+def _sous_la_main(v: np.ndarray, m: np.ndarray, doigt: np.ndarray) -> np.ndarray:
+    """Là où une main est posée derrière le carnet, le bord est prolongé à l'aveugle (courbe `m`). La bande
+    noire de la couverture reste pourtant visible entre la main et le papier : le bord est juste après."""
+    import cv2
+    H, W = v.shape[:2]
+    large = cv2.dilate(doigt.astype(np.uint8)[None], np.ones((1, 301), np.uint8))[0] > 0
+    X = np.flatnonzero(large)
+    if len(X) < 100:
+        return m
+    prof = np.arange(-150, 262)
+    lig = np.rint(m).astype(np.int32)[X, None] + prof[None]
+    Z = cv2.blur(v[np.clip(lig, 0, H - 1), X[:, None]], (3, 9))
+    Z[lig < IGNORE] = 0
+    g, t = Z.max(-1).astype(np.int16), (Z.max(-1) - Z.min(-1)).astype(np.int16)
+    bande = ((g >= 22) & (g < 90) & (t <= 11)).astype(np.int32)
+    papier = ((g > 95) | (t >= 14)).astype(np.int32)
+    cb, cp = (np.cumsum(np.pad(q, ((0, 0), (1, 0))), axis=1) for q in (bande, papier))
+    i = np.arange(14, len(prof) - 14)             # i : 14 px de bande avant, 14 px de papier après
+    main = (t >= 14) & (g > 40)                   # et de la peau dans les 110 px avant (la bande est étroite)
+    cm = np.cumsum(np.pad(main.astype(np.int32), ((0, 0), (1, 0))), axis=1)
+    ok = ((cb[:, i] - cb[:, i - 14] >= 11) & (cp[:, i + 14] - cp[:, i] >= 12) & (bande[:, i] == 0)
+          & (cm[:, i - 14] - cm[:, np.maximum(i - 110, 0)] >= 6))
+    y = np.where(ok.any(1), m[X] + prof[i[ok.argmax(1)]], np.nan).astype(np.float32)
+    if np.isfinite(y).mean() < 0.3:
+        return m
+    trace = np.full(W, np.nan, np.float32)
+    trace[X] = y
+    lisse = _mediane(trace, 161, 4)
+    trace = np.where(np.abs(trace - lisse) < 12, trace, np.nan)
+    sortie = m.copy()
+    n, zones = cv2.connectedComponents(large.astype(np.uint8)[None])
+    for z in range(1, n):                         # une main à la fois
+        q = np.flatnonzero(zones[0] == z)
+        a, b = q[0], q[-1] + 1
+        t = trace[a:b]
+        vus = np.flatnonzero(np.isfinite(t))
+        if len(vus) < 0.5 * len(t):
+            continue
+        t = _mediane(_combler(t), 25, 1)
+        # la trace rejoint le bord connu de part et d'autre ; sinon c'est un dessin sombre
+        if (a > 400 and abs(np.median(t[:40]) - m[a]) > 15) or (b < W - 400 and abs(np.median(t[-40:]) - m[b - 1]) > 15):
+            continue
+        droit = t[max(0, 400 - a):min(len(t), W - 400 - a)]      # hors des coins arrondis : pas d'encoche
+        if np.abs(np.diff(droit[::40])).max(initial=0) > 10:
+            continue
+        sortie[a:b] = t
+    return sortie
 
 
 def _eplucher(v: np.ndarray, m: np.ndarray) -> np.ndarray:
@@ -380,7 +458,7 @@ def contour(img: np.ndarray, taille: tuple[int, int] | None = None, exact: bool 
         part = cv2.GaussianBlur((l > 8).astype(np.float32)[None], (0, 0), 25)[0]
         fins[c] = fins[c] * (1 - part) + calcul(c, cotes[c] + l, True) * part
     if couvertures and exact and taille is None:
-        fins = {c: _eplucher(_vue(img, c), v) for c, v in fins.items()}
+        fins = {c: _eplucher(_vue(img, c), _sous_la_main(_vue(img, c), v, doigts(c))) for c, v in fins.items()}
     cotes = fins
     limites = {}
     for c in COTES:
