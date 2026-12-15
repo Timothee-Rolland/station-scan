@@ -823,7 +823,8 @@ class Correction(BaseModel):
 def corriger(oid: int, f: Correction):
     """Corrige la fiche d'une œuvre enregistrée : métadonnées de tous ses fichiers réécrites, dossier
     et fichiers renommés si le titre, la date ou la série changent (et le Drive suit).
-    Le code ne change pas : c'est l'identifiant de l'œuvre."""
+    Le code ne change pas : c'est l'identifiant de l'œuvre, sauf un code provisoire sans année
+    (« XX »), remplacé une fois par un vrai code quand l'année est saisie."""
     with _verrou_fiche:      # une correction à la fois
         if (_enregistrements.get(oid) or {}).get("etat") == "en_cours":
             raise HTTPException(409, "La fusion de cette œuvre est en cours : attends qu'elle soit finie")
@@ -844,10 +845,17 @@ def _corriger(oid: int, f: Correction) -> dict:
         if o["etat"] != "validee":
             raise HTTPException(409, "Cette œuvre n'est pas encore enregistrée")
         ancien_arch = _archive(o)
+        ancien_code = o["code"]
         c.execute("""UPDATE oeuvres SET titre=?, serie_id=?, annee=?, mois=?, vers=?, techniques=? WHERE id=?""",
                   ((f.titre or "").strip() or None, f.serie_id, f.annee, f.mois, int(f.vers),
                    json.dumps(f.techniques), oid))
         o = _oeuvre(c, oid)
+        # code provisoire (année inconnue, « XX ») : il devient définitif dès que l'année est connue
+        if "-XX-" in f"-{ancien_code}-" and o["annee"]:
+            o["code"] = _nouveau_code(c, o)
+            c.execute("UPDATE oeuvres SET code=? WHERE id=?", (o["code"], oid))
+            for v in config.WEB_DIR.glob(f"{ancien_code}-*.webp"):
+                v.rename(v.with_name(o["code"] + v.name[len(ancien_code):]))
         noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}
         fiche = dict(o, serie=o.get("serie"), techniques_noms=[noms[t] for t in o["techniques"] if t in noms])
         dossier, lib = rangement.dossier_relatif(fiche), rangement.libelle(fiche)
@@ -856,7 +864,7 @@ def _corriger(oid: int, f: Correction) -> dict:
             if arch.exists():
                 raise HTTPException(409, "Une autre œuvre porte déjà ce nom dans les archives")
             if ancien_arch.exists():
-                rangement.moderniser(ancien_arch, o["code"])
+                rangement.moderniser(ancien_arch, ancien_code)
                 ancien_orig = rangement.trouver_detoure(ancien_arch) or rangement.trouver_original(ancien_arch)
                 if ancien_orig:
                     rangement.renommer(ancien_arch, ancien_orig.stem, lib)
@@ -882,7 +890,10 @@ def _corriger(oid: int, f: Correction) -> dict:
     ancienne = {}
     if (arch / rangement.FICHE_JSON).exists():
         ancienne = json.loads((arch / rangement.FICHE_JSON).read_text())
-    _ecrire_fiches(arch, dict(ancienne, **fiche), d)
+    nouvelle = dict(ancienne, **fiche)
+    if o["code"] != ancien_code:
+        nouvelle["codes_precedents"] = ancienne.get("codes_precedents", []) + [ancien_code]
+    _ecrire_fiches(arch, nouvelle, d)
     return o
 
 

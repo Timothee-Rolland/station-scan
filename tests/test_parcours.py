@@ -236,8 +236,13 @@ def test_assemblage_leporello(client, tmp_path):
     main._enregistrements.pop(v["id"])
     with main.db.tx() as c:
         c.execute("UPDATE oeuvres SET validee_le='2024-03-05 10:11:12' WHERE id=?", (v["id"],))
-    assert client.put(f"/api/oeuvres/{v['id']}/fiche", json=corps).status_code == 200
-    ancien_lib, lib = lib, f"Bords de Loire - 2022 ({v['code']})"
+    r = client.put(f"/api/oeuvres/{v['id']}/fiche", json=corps)
+    assert r.status_code == 200
+    code = r.json()["code"]                     # code provisoire « XX » remplacé, l'année étant connue
+    assert code != v["code"] and "-22-" in code
+    avant = {f.name.replace(v["code"], code, 1): b for f, b in ((web / n, b) for n, b in avant.items())}
+    v = dict(v, code=code)
+    ancien_lib, lib = lib, f"Bords de Loire - 2022 ({code})"
     assert not arch.exists()
     arch = tmp_path / "archives" / "Carnets" / lib
     assert not [f for f in arch.rglob("*") if f.name.startswith(ancien_lib)]
@@ -337,6 +342,26 @@ def test_correction_apres_validation(client, tmp_path):
     assert [o["code"] for o in client.get("/api/catalogue?q=bon").json()] == [v["code"]]
     assert client.get("/api/catalogue?q=marees").json()[0]["code"] == v["code"]   # sans accent
     assert client.get("/api/catalogue?q=2021").json()[0]["code"] == v["code"]
+
+
+def test_code_provisoire_remplace_quand_l_annee_est_connue(client, tmp_path):
+    o = client.post("/api/oeuvres", json={"format": "a3", "titre": "Sans date"}).json()
+    client.post(f"/api/oeuvres/{o['id']}/scanner"); attendre(client, o["id"])
+    v = valider(client, o["id"])
+    assert "-XX-" in f"-{v['code']}-"
+    r = client.put(f"/api/oeuvres/{o['id']}/fiche", json={"titre": "Avec date", "annee": 2019})
+    nouveau = r.json()["code"]
+    assert r.status_code == 200 and nouveau != v["code"] and "19" in nouveau
+    assert not list((tmp_path / "web").glob(f"{v['code']}-*"))           # versions web renommées
+    assert (tmp_path / "web" / f"{nouveau}-800.webp").exists()
+    lib = f"Avec date - 2019 ({nouveau})"
+    arch = tmp_path / "archives" / "Sans série" / lib
+    assert arch.is_dir() and not list(arch.rglob(f"*({v['code']})*"))   # plus aucun fichier à l'ancien code
+    import json
+    assert json.loads((arch / ".fiche.json").read_text())["codes_precedents"] == [v["code"]]
+    # une fois l'année connue, le code ne bouge plus
+    r = client.put(f"/api/oeuvres/{o['id']}/fiche", json={"titre": "Avec date", "annee": 2018})
+    assert r.json()["code"] == nouveau
 
 
 def test_extraire_equivaut_a_appliquer():

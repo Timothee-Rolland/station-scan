@@ -221,8 +221,9 @@
       var b = this; b.disabled = true; b.textContent = "Enregistrement…";
       api("PUT", "/api/oeuvres/" + correction.id + "/fiche", { titre: fiche.titre, serie_id: fiche.serie_id,
           annee: fiche.annee, mois: fiche.mois, vers: fiche.vers, techniques: fiche.techniques })
-        .then(function () { return api("GET", "/api/catalogue?limite=1&q=" + encodeURIComponent(correction.code)); })
-        .then(function (l) { var code = correction.code; var o = l.filter(function (x) { return x.code === code; })[0] || l[0]; correction = null; historique.pop(); historique.pop(); montrerOeuvre(o); })
+        // le code peut changer (code provisoire « XX » devenu définitif) : on le reprend de la réponse
+        .then(function (r) { var code = r.code; return api("GET", "/api/catalogue?limite=300&q=" + encodeURIComponent(code)).then(function (l) { return [code, l]; }); })
+        .then(function (x) { var o = x[1].filter(function (y) { return y.code === x[0]; })[0] || x[1][0]; correction = null; historique.pop(); historique.pop(); montrerOeuvre(o); })
         .catch(alerte).then(function () { b.disabled = false; dessinerFiche(); });
       return;
     }
