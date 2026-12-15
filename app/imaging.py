@@ -356,8 +356,7 @@ def preparer_verification(source: Path, dossier: Path, base: str,
 
     Sans cadrage fourni, il est détecté automatiquement. Pour ménager la mémoire du Pi, tout se
     fait sur une version réduite du scan, sauf le détail, extrait seul en pleine définition."""
-    with Image.open(source) as im:
-        W0, H0 = ImageOps.exif_transpose(im).size if im.getexif().get(0x0112) else im.size
+    W0, H0 = taille_brute(source)                # sans décoder le scan (un scan tourné le serait deux fois)
     petit = _ouvrir(source, cote_min=2 * APERCU_PX)
     if cadrage is None:
         cadrage = detecter(petit)
