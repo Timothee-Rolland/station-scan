@@ -692,6 +692,7 @@ def test_raccord_sur_papier_blanc():
     p = papier(4000)
     bruit = lambda a: np.clip(a + rng.normal(0, 2, a.shape), 0, 255).astype(np.uint8)
     A, B = bruit(p[100:1500, 800:2200]), bruit(p[84:1484, 1700:3100])     # 500 px communs, B 16 px plus bas
+    A[:, -40:] = B[:, :30] = 190                              # ombre au bout des scans : ce n'est pas un pli
     k = np.full(A.shape[:2], 255, np.uint8)
     assert fusion._accorder_blanc(A, k, B, k) == (500, -16)
     autre = papier(4000)

@@ -40,7 +40,7 @@ COIN = 60             # px écartés près d'un coin ou d'un décrochement du bo
 MARCHE_CARNET = 14    # décrochement (px, sur 64 px) entre la couverture du carnet et la feuille
 DEBORD = 250          # px lus au-delà du cadre d'une page redressée
 REDRESSE_MAX = 150    # redressement maximal d'un bord
-PLI_MIN = 0.25        # ressemblance des plis et du grain (vrais raccords : 0,3 à 0,9 ; faux : moins de 0,1)
+PLI_MIN = 0.3         # ressemblance des plis et du grain (vrais raccords : 0,5 à 0,9 ; faux : moins de 0,1)
 MARGE_BOITE = 8       # px gardés autour du papier dans le cadre d'une page
 
 
@@ -399,6 +399,10 @@ def _accorder_blanc(A, ka, B, kb) -> tuple[int, int] | None:
     voient dans les deux scans. `A` : fin d'une page, `B` : début de la suivante, déjà à la même hauteur.
     Renvoie (largeur commune, décalage en hauteur) en px, ou None."""
     (a, ma), (b, mb) = _relief(A, ka), _relief(B, kb)
+    for im in (a, ma):
+        im[:, -24:] = 0
+    for im in (b, mb):
+        im[:, :24] = 0              # liseré d'ombre au bout du scan : il se prendrait pour un pli
     h, n, t = a.shape[0], min(a.shape[1], b.shape[1]), 12
     res = []
     for l in range(30, n):
