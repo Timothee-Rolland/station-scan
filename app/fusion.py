@@ -419,6 +419,23 @@ def _accorder_blanc(A, ka, B, kb) -> tuple[int, int] | None:
     return (4 * l, -4 * dy) if c >= PLI_MIN else None
 
 
+def commun_blanc(avant: Path, cad0: dict, fichier: Path, cad: dict, sens: str, debut: bool) -> int | None:
+    """Largeur (px) vue dans les deux scans d'après le papier seul, quand le dessin ne la donne pas. Une
+    seule page en mémoire à la fois. `debut` : `avant` est la première partie."""
+    P = Page(avant, cad0, 0.0, sens)
+    P.redresser(debut=debut)
+    H = P.taille[1] + 100
+    _, d = P.limites()
+    A = P.bande(max(0, d - FENETRE), d, (0.0, 0.0), -50, H)
+    P.img = None
+    Q = Page(fichier, cad, 0.0, sens)
+    Q.redresser()
+    g, _ = Q.limites()
+    B = Q.bande(g, g + FENETRE, (0.0, _a_hauteur(P, Q, (0.0, 0.0), (0.0, 0.0))[1]), -50, H)
+    trouve = _accorder_blanc(*A, *B)
+    return trouve[0] if trouve else None
+
+
 def _gris(px):
     import cv2
     return cv2.GaussianBlur(cv2.cvtColor(px, cv2.COLOR_BGR2GRAY), (0, 0), 1)

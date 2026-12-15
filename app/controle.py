@@ -75,17 +75,25 @@ def apres_scan(fichier: Path, dpi: int, sens: str = "droite", precedent: tuple |
     del petit
     if precedent:
         f0, cad0 = precedent
-        _, vus0 = fusion.lire_pages([f0], sens)
-        a, _, ref = fusion.apercu(Path(f0), cad0 or imaging.cadrage_vide(), False, sens)
-        b, _, _ = fusion.apercu(Path(fichier), cadrage or imaging.cadrage_vide(), False, sens, ref)
+        quarts, vus0 = fusion.lire_pages([f0, fichier], sens)
+        if any(quarts):                           # une page enregistrée couchée : jugée à l'assemblage
+            return res
+        a, cad0, ref = fusion.apercu(Path(f0), cad0 or imaging.cadrage_vide(), False, sens)
+        b, cad, _ = fusion.apercu(Path(fichier), cadrage or imaging.cadrage_vide(), False, sens, ref)
         j = assemblage.analyser([a, b], sens)[0]
         cm = j.recouvrement * ref / dpi * 2.54
-        lot = fusion.avertissements([a, b], [j], [vus0[0], vus], sens)
+        blanc = None
+        if not j.fiable:                          # papier presque blanc : le pli et le grain suffisent souvent
+            blanc = fusion.commun_blanc(Path(f0), cad0, Path(fichier), cad, sens,
+                                        ("haut" if sens == "bas" else "gauche") in vus0[0])
+        if blanc:
+            cm = blanc / dpi * 2.54
+        lot = [] if blanc else fusion.avertissements([a, b], [j], [vus0[0], vus], sens)
         if lot and "même chose" in lot[0]:
             texte = "C'est le même scan que la partie précédente."
         elif lot:
             texte = "Cette partie ne suit pas la précédente : c'est peut-être une autre œuvre."
-        elif not j.fiable:
+        elif not j.fiable and not blanc:
             texte = ("Je ne retrouve pas la fin de la partie précédente dans ce scan. "
                      "Il faut que les deux montrent 3 à 5 cm en commun.")
         elif cm < COMMUN_MIN:
