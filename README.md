@@ -93,7 +93,10 @@ Oeuvres/
 ```
 
 Le nom commence par ce qu'un humain cherche ; le code entre parenthèses distingue deux œuvres de
-même titre et renvoie à l'appli. Corriger la fiche renomme dossier et fichiers (voir `app/rangement.py`).
+même titre et renvoie à l'appli. « Modifier le nom et la fiche », sur la page d'une œuvre enregistrée, change titre, série, date et
+technique : le dossier change de série, tous les fichiers sont renommés (scans d'origine compris) et leurs métadonnées
+réécrites (PNG, pages, versions web) sans toucher à l'image. Les scans d'origine gardent leur contenu exact, et le code
+ne change pas (voir `app/rangement.py`).
 
 ## Vers le Drive commun
 

@@ -221,6 +221,57 @@ def test_assemblage_leporello(client, tmp_path):
     assert (arch / "Fiche.txt").exists() and len(list((arch / "Scans d'origine").iterdir())) == 3
     assert not list((tmp_path / "archives").rglob(".refonte-*"))
 
+    # modifier titre, série, date et technique : tout suit, les images ne sont pas retouchées
+    from app import main
+    def lire(f):
+        with Image.open(f) as im:
+            return im.convert("RGBA").tobytes(), str(im.info["xmp"]), im.getexif().get_ifd(0x8769)[0x9003]
+    web = tmp_path / "web"
+    avant = {f.name: lire(f)[0] for f in web.glob(f"{v['code']}-*.webp")}
+    maitre = lire(arch / f"{lib}.png")[0]
+    s = client.post("/api/series", json={"nom": "Carnets"}).json()
+    corps = {"titre": "Bords de Loire", "serie_id": s["id"], "annee": 2022, "techniques": [4]}
+    main._enregistrements[v["id"]] = {"etat": "en_cours", "debut": 0, "etape": "x"}
+    assert client.put(f"/api/oeuvres/{v['id']}/fiche", json=corps).status_code == 409      # fusion en cours
+    main._enregistrements.pop(v["id"])
+    with main.db.tx() as c:
+        c.execute("UPDATE oeuvres SET validee_le='2024-03-05 10:11:12' WHERE id=?", (v["id"],))
+    assert client.put(f"/api/oeuvres/{v['id']}/fiche", json=corps).status_code == 200
+    ancien_lib, lib = lib, f"Bords de Loire - 2022 ({v['code']})"
+    assert not arch.exists()
+    arch = tmp_path / "archives" / "Carnets" / lib
+    assert not [f for f in arch.rglob("*") if f.name.startswith(ancien_lib)]
+    assert [f.read_bytes() for f in sorted((arch / "Scans d'origine").iterdir())] == \
+        [(tmp_path / f"p{i}.jpg").read_bytes() for i in range(3)]                        # contenu intact
+    assert lire(arch / f"{lib}.png")[0] == maitre
+    fichiers = [arch / f"{lib}.png", *(arch / "Versions web").iterdir(), *web.glob(f"{v['code']}-*.webp")]
+    assert len(fichiers) == 1 + 5 + 9
+    for f in fichiers:
+        _, x, date = lire(f)
+        assert "Bords de Loire" in x and "Carnets" in x and "Aquarelle" in x and "2022" in x, f
+        assert date == "2024:03:05 10:11:12"                                             # date du scan gardée
+    assert "partie 2 sur 3" in lire(arch / "Versions web" / f"{lib} - partie 2 - 800 px.webp")[1]
+    assert {f.name: lire(f)[0] for f in web.glob(f"{v['code']}-*.webp")} == avant
+    # retirer la série : elle ne reste nulle part
+    assert client.put(f"/api/oeuvres/{v['id']}/fiche", json=dict(corps, serie_id=None)).status_code == 200
+    arch = tmp_path / "archives" / "Sans série" / lib
+    assert "Carnets" not in (arch / "Fiche.txt").read_text() + (arch / ".fiche.json").read_text()
+    assert "Carnets" not in lire(arch / f"{lib}.png")[1]
+
+
+def test_premiere_disposition_des_archives(tmp_path):
+    from app import rangement
+    code = "G-LEP-XX-001"
+    for f in (f"{code}.jpg", "fiche.json", f"parties/{code}-p1.jpg", f"parties/{code}-p10.jpg",
+              f"web/{code}-2000.webp", f"web/{code}-p10-800.webp"):
+        (tmp_path / f).parent.mkdir(exist_ok=True); (tmp_path / f).write_text("x")
+    rangement.moderniser(tmp_path, code)
+    rangement.renommer(tmp_path, code, "Essai (C)")
+    assert sorted(str(f.relative_to(tmp_path)) for f in tmp_path.rglob("*") if f.is_file()) == sorted([
+        "Essai (C).jpg", ".fiche.json", "Scans partiels/Essai (C) - partie 1.jpg", "Scans partiels/Essai (C) - partie 10.jpg",
+        "Versions web/Essai (C) - 2000 px.webp", "Versions web/Essai (C) - partie 10 - 800 px.webp"])
+    assert sorted(rangement.trouver_parties(tmp_path)) == [1, 10]
+
 
 def test_papier_blanc_sur_capot_blanc():
     import numpy as np

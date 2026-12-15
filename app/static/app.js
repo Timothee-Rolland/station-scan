@@ -39,7 +39,7 @@
   var TITRES = { catalogue: "Toutes les œuvres", oeuvre: "Œuvre", accueil: "Atelier", fiche: "Nouvelle œuvre", scan: "Scanner", verif: "Vérifier le scan", cadrage: "Ajuster le cadrage", fin: "C'est enregistré" };
   function afficher(nom, sansHistorique) {
     ["accueil","catalogue","oeuvre","fiche","scan","verif","cadrage","fin"].forEach(function (n) { $("ecran-" + n).hidden = n !== nom; });
-    $("titre-ecran").textContent = nom === "fiche" && correction ? "Corriger la fiche" : TITRES[nom];
+    $("titre-ecran").textContent = nom === "fiche" && correction ? "Modifier l'œuvre" : TITRES[nom];
     if (!sansHistorique) historique.push(nom);
     $("btn-retour").style.visibility = ["fiche", "scan", "catalogue", "oeuvre"].indexOf(nom) >= 0 ? "visible" : "hidden";
     window.scrollTo(0, 0);
@@ -170,10 +170,11 @@
     $("btn-vers").setAttribute("aria-pressed", fiche.vers ? "true" : "false");
     $("bloc-format").hidden = !!correction;
     $("btn-pret").disabled = !correction && !fiche.format;
-    $("btn-pret").textContent = correction ? "Enregistrer les corrections" : (fiche.format ? "Prête à scanner" : "Choisissez un format");
+    $("btn-pret").textContent = correction ? "Enregistrer les modifications" : (fiche.format ? "Prête à scanner" : "Choisissez un format");
   }
   function choisirSerie(s) {
     fiche.serie_id = s.id;
+    if (correction) { dessinerFiche(); return; }   // changer de série ne complète ni la date ni la technique
     if (!fiche.techniques.length && s.techniques.length) fiche.techniques = s.techniques.slice();
     if (!fiche.format && s.format) fiche.format = s.format;
     if (!fiche.annee && s.annee) fiche.annee = s.annee;

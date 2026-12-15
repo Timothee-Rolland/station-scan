@@ -693,6 +693,8 @@ def refaire_fusion(oid: int):
                             (oid,)).fetchall()
     if len(parties) < 2:
         raise HTTPException(409, "Cette œuvre n'est faite que d'un scan")
+    if oid in _corrections:
+        raise HTTPException(409, "La fiche de cette œuvre est en train d'être modifiée, patiente un peu")
     _origines(_archive(o), parties)   # vérifie avant de lancer
     suivi = _enregistrements.get(oid)
     if suivi and suivi["etat"] == "en_cours":
@@ -822,6 +824,21 @@ def corriger(oid: int, f: Correction):
     """Corrige la fiche d'une œuvre enregistrée : métadonnées de tous ses fichiers réécrites, dossier
     et fichiers renommés si le titre, la date ou la série changent (et le Drive suit).
     Le code ne change pas : c'est l'identifiant de l'œuvre."""
+    with _verrou_fiche:      # une correction à la fois
+        if (_enregistrements.get(oid) or {}).get("etat") == "en_cours":
+            raise HTTPException(409, "La fusion de cette œuvre est en cours : attends qu'elle soit finie")
+        _corrections.add(oid)
+        try:
+            return _corriger(oid, f)
+        finally:
+            _corrections.discard(oid)
+
+
+_verrou_fiche = threading.Lock()
+_corrections: set[int] = set()      # œuvres dont les fichiers sont en train d'être renommés
+
+
+def _corriger(oid: int, f: Correction) -> dict:
     with db.tx() as c:
         o = _oeuvre(c, oid)
         if o["etat"] != "validee":
@@ -832,13 +849,14 @@ def corriger(oid: int, f: Correction):
                    json.dumps(f.techniques), oid))
         o = _oeuvre(c, oid)
         noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}
-        fiche = dict(o, techniques_noms=[noms[t] for t in o["techniques"] if t in noms])
+        fiche = dict(o, serie=o.get("serie"), techniques_noms=[noms[t] for t in o["techniques"] if t in noms])
         dossier, lib = rangement.dossier_relatif(fiche), rangement.libelle(fiche)
         arch = config.ARCHIVE_DIR / dossier
         if arch != ancien_arch:
             if arch.exists():
                 raise HTTPException(409, "Une autre œuvre porte déjà ce nom dans les archives")
             if ancien_arch.exists():
+                rangement.moderniser(ancien_arch, o["code"])
                 ancien_orig = rangement.trouver_detoure(ancien_arch) or rangement.trouver_original(ancien_arch)
                 if ancien_orig:
                     rangement.renommer(ancien_arch, ancien_orig.stem, lib)
@@ -850,36 +868,17 @@ def corriger(oid: int, f: Correction):
                 with open(config.DATA_DIR / "drive-deplacements.tsv", "a", encoding="utf-8") as fd:
                     fd.write(f"{ancien_arch.relative_to(config.ARCHIVE_DIR).as_posix()}\t{dossier}\n")
         c.execute("UPDATE oeuvres SET dossier=? WHERE id=?", (dossier, oid))
-        o["dossier"] = dossier
+        o["dossier"] = fiche["dossier"] = dossier
+    # image jamais retouchée ni recompressée : seules les métadonnées changent, dans chaque fichier
     d = metadonnees.description(fiche)
     n = len([p for p in o["parties"] if p["etat"] == "pret"])
-    # le JPEG de l'œuvre n'existe que sans détourage (capot blanc) ou dans les anciennes archives
-    fichiers = [(rangement.trouver_original(arch), None)]
-    fichiers += [(chemin, num) for num, chemin in sorted(rangement.trouver_parties(arch).items())]
-    detoure = rangement.trouver_detoure(arch)
-    if detoure:
-        dpi = _dpi(detoure)
-        meta = metadonnees.exif(d, dpi), metadonnees.xmp(d, dpi)
-        metadonnees.reecrire_png(detoure, meta[0].tobytes(), meta[1])
-        imaging.versions_web(fusion.reduite(detoure, 4000), config.WEB_DIR, o["code"],
-                             (2000, 800, imaging.VIGNETTE_PX), *meta)
-        _copier_web(arch, lib, o["code"], (2000, 800))
-    for jpg, num in fichiers:
-        if not jpg or not jpg.exists():
-            continue
+    web = [f for f in config.WEB_DIR.glob(f"{o['code']}-*.webp") if not f.name.endswith(".tmp.webp")]
+    for f in [*arch.glob("*.png"), *arch.glob("*.jpg"), *rangement.trouver_parties(arch).values(),
+              *(arch / rangement.WEB).glob("*.webp"), *web]:
+        num = rangement.numero_partie(f)
         partie = f"partie {num} sur {n}" if num else ""
-        dpi = _dpi(jpg)
-        meta = metadonnees.exif(d, dpi, partie), metadonnees.xmp(d, dpi, partie)
-        metadonnees.reecrire_jpeg(jpg, meta[0].tobytes(), meta[1])
-        if detoure and not num:
-            continue
-        # versions web : refaites depuis l'original (elles en dérivent)
-        base = f"{o['code']}-p{num}" if num else o["code"]
-        petit = imaging._ouvrir(jpg, cote_min=2000)
-        imaging.versions_web(petit, config.WEB_DIR, base, (800, imaging.VIGNETTE_PX) if num
-                             else (2000, 800, imaging.VIGNETTE_PX), *meta)
-        del petit
-        _copier_web(arch, lib, base, (800,) if num else (2000, 800), num)
+        dpi = _dpi(f) if f.suffix != ".webp" else o["parties"][0]["dpi"] if o["parties"] else None
+        metadonnees.reecrire(f, metadonnees.exif(d, dpi, partie).tobytes(), metadonnees.xmp(d, dpi, partie))
     ancienne = {}
     if (arch / rangement.FICHE_JSON).exists():
         ancienne = json.loads((arch / rangement.FICHE_JSON).read_text())

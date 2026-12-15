@@ -46,7 +46,7 @@ def description(o: dict) -> dict:
         "techniques": o.get("techniques_noms") or [], "date": date_texte(o), "date_iso": date_iso(o),
         "dimensions": morceaux[-1] if o.get("largeur_cm") else "",
         "legende": f"{config.ARTISTE} — " + " · ".join(morceaux) + f" — réf. {o['code']}",
-        "artiste": config.ARTISTE,
+        "artiste": config.ARTISTE, "numerisee_le": str(o.get("validee_le") or ""),
         "droits": f"© {config.ARTISTE}, tous droits réservés",
     }
 
@@ -65,7 +65,9 @@ def exif(d: dict, dpi: int | None, partie: str = "") -> Image.Exif:
     maintenant = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
     e[0x0132] = maintenant                                            # DateTime
     ifd = e.get_ifd(0x8769)
-    ifd[0x9003] = maintenant                                          # DateTimeOriginal = date du scan
+    # DateTimeOriginal = date du scan : gardée quand la fiche est corrigée plus tard
+    j = d.get("numerisee_le") or ""
+    ifd[0x9003] = (j[:10].replace("-", ":") + " " + (j[11:19] or "00:00:00")) if j else maintenant
     if dpi:
         e[0x011A] = e[0x011B] = dpi
         e[0x0128] = 2                                                 # pouces
@@ -164,6 +166,43 @@ def reecrire_png(chemin, exif_bytes: bytes, xmp_bytes: bytes, icc: bytes = b"", 
             if nom == b"IHDR":
                 for b in nouveaux:
                     s.write(b)
+    tmp.replace(chemin)
+
+
+def reecrire(chemin, exif_bytes: bytes, xmp_bytes: bytes) -> None:
+    """Remplace les métadonnées d'un fichier sans toucher à l'image, selon son format."""
+    ecrire = {".png": reecrire_png, ".webp": reecrire_webp}.get(str(chemin)[str(chemin).rfind("."):], reecrire_jpeg)
+    ecrire(chemin, exif_bytes, xmp_bytes)
+
+
+def reecrire_webp(chemin, exif_bytes: bytes, xmp_bytes: bytes) -> None:
+    """Remplace l'EXIF et le XMP d'un WebP sans toucher à l'image (aucune recompression)."""
+    import struct
+    from pathlib import Path
+    chemin = Path(chemin)
+    data = chemin.read_bytes()
+    if data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+        raise ValueError("pas un WebP")
+    blocs, i = [], 12
+    while i + 8 <= len(data):
+        n = struct.unpack("<I", data[i + 4:i + 8])[0]
+        if i + 8 + n > len(data):
+            raise ValueError("WebP tronqué")
+        blocs.append((data[i:i + 4], data[i + 8:i + 8 + n]))
+        i += 8 + n + (n & 1)
+    if blocs[0][0] != b"VP8X":        # fichier sans métadonnées : il lui faut un en-tête étendu
+        with Image.open(chemin) as im:
+            l, h, alpha = im.width - 1, im.height - 1, im.mode == "RGBA"
+        blocs.insert(0, (b"VP8X", bytes([0x10 if alpha else 0, 0, 0, 0]) + l.to_bytes(3, "little") + h.to_bytes(3, "little")))
+    tete = bytearray(blocs[0][1])
+    tete[0] |= 0x08 | 0x04            # annonce EXIF et XMP
+    if exif_bytes.startswith(b"Exif\x00\x00"):
+        exif_bytes = exif_bytes[6:]
+    blocs = ([(b"VP8X", bytes(tete))] + [b for b in blocs[1:] if b[0] not in (b"EXIF", b"XMP ")]
+             + [(b"EXIF", exif_bytes), (b"XMP ", xmp_bytes)])
+    corps = b"WEBP" + b"".join(nom + struct.pack("<I", len(c)) + c + b"\0" * (len(c) & 1) for nom, c in blocs)
+    tmp = chemin.with_suffix(".tmp.webp")
+    tmp.write_bytes(b"RIFF" + struct.pack("<I", len(corps)) + corps)
     tmp.replace(chemin)
 
 

@@ -85,6 +85,31 @@ def trouver_parties(arch: Path) -> dict[int, Path]:
     return res
 
 
+def numero_partie(f: Path) -> int | None:
+    """Numéro de la page dans un nom de fichier : « … - partie 3 - 800 px » ou, côté appli, « CODE-p3-800 »."""
+    m = re.search(r" - partie (\d+)(?: - \d+ px)?$", f.stem) or re.search(r"-p(\d+)-\d+$", f.stem)
+    return int(m.group(1)) if m else None
+
+
+def moderniser(arch: Path, code: str) -> None:
+    """Toute première disposition des archives (CODE.jpg, parties/, web/, fiche.json) → l'actuelle."""
+    for ancien, nouveau, motif, nom in (("parties", PARTIES, r"-p(\d+)\.jpg$", r" - partie \1.jpg"),
+                                        ("web", WEB, r"(?:-p(\d+))?-(\d+)\.webp$", None)):
+        if not (arch / ancien).is_dir():
+            continue
+        (arch / nouveau).mkdir(exist_ok=True)
+        for f in list((arch / ancien).iterdir()):
+            m = re.fullmatch(re.escape(code) + motif, f.name)
+            if m and nom:
+                f.rename(arch / nouveau / (code + m.expand(nom)))
+            elif m:
+                f.rename(web(arch, code, int(m.group(2)), int(m.group(1)) if m.group(1) else None))
+        if not any((arch / ancien).iterdir()):
+            (arch / ancien).rmdir()
+    if (arch / "fiche.json").exists() and not (arch / FICHE_JSON).exists():
+        (arch / "fiche.json").rename(arch / FICHE_JSON)
+
+
 def fiche_texte(d: dict, f: dict) -> str:
     lignes = [
         d["titre"],
