@@ -807,9 +807,51 @@ def ecrire(tranches, boite, sens: str, png: Path, dpi: int) -> tuple[int, int]:
 
 
 def reduite_tranches(tranches, boite, sens: str, cote: int):
-    """Même chose que reduite(png) mais lue dans les tranches non compressées : bien plus rapide que
-    de décompresser tout le PNG (plusieurs minutes sur le Pi)."""
-    return _reduire(_toile(tranches, boite, sens), cote)
+    """Même chose que reduite(png), mais lue directement dans les tranches non compressées (bien plus
+    rapide que de décompresser tout le PNG sur le Pi), quelques lignes à la fois : lecture de fichier
+    ordinaire, sans projection en mémoire, donc une mémoire bornée à quelques dizaines de Mo."""
+    import cv2
+    from PIL import Image
+    tailles = [tuple(map(int, Path(t).stem.rsplit("-", 1)[1].split("x"))) for t in tranches]
+    x0, y0, x1, y1 = boite if sens != "bas" else (boite[1], boite[0], boite[3], boite[2])
+    W, H = x1 - x0, y1 - y0
+    cote_a_cote = sens != "bas"
+    debuts, acc = [], 0
+    for w, h in tailles:
+        debuts.append(acc)
+        acc += w if cote_a_cote else h
+
+    def lignes(a: int, z: int) -> np.ndarray:
+        """Lignes [a, z) de l'image recadrée, RVBA."""
+        out = np.zeros((z - a, W, 4), np.uint8)
+        for t, (w, h), d in zip(tranches, tailles, debuts):
+            if cote_a_cote:
+                gx0, gx1, ya, yz = d, d + w, a + y0, z + y0
+            else:
+                gx0, gx1, ya, yz = 0, w, max(a + y0, d), min(z + y0, d + h)
+            cx0, cx1 = max(gx0, x0), min(gx1, x1)
+            if cx0 >= cx1 or ya >= yz:
+                continue
+            ly = ya - (0 if cote_a_cote else d)            # ligne dans le fichier de la tranche
+            with open(t, "rb") as f:
+                f.seek(ly * w * 4)
+                b = np.fromfile(f, np.uint8, (yz - ya) * w * 4).reshape(yz - ya, w, 4)
+            out[ya - y0 - a:yz - y0 - a, cx0 - x0:cx1 - x0] = b[:, cx0 - gx0:cx1 - gx0]
+        return out
+
+    k = max(1, max(W, H) // cote)
+    w, h = W // k, H // k
+    res = np.empty((h, w, 4), np.uint8)
+    pas = max(1, 32 // k)
+    for y in range(0, h, pas):
+        n = min(pas, h - y)
+        b = lignes(y * k, (y + n) * k)[:, :w * k]
+        a = cv2.merge([b[..., 3]] * 3)        # pondéré par l'opacité : pas de noir au bord du papier
+        b = cv2.merge([cv2.multiply(b[..., :3], a, scale=1 / 255), b[..., 3]])
+        res[y:y + n] = cv2.resize(b, (w, n), interpolation=cv2.INTER_AREA).reshape(n, w, 4)
+    a = res[..., 3:].astype(np.float32)
+    res[..., :3] = np.clip(np.rint(res[..., :3] * (255 / np.maximum(a, 1))), 0, 255)
+    return Image.fromarray(res)
 
 
 def detourer(fichier: Path, cadrage: dict, manuel: bool, png: Path, dpi: int):

@@ -399,6 +399,25 @@ def test_dossiers_des_archives(client, tmp_path):
     assert client.get("/api/dossiers/vignette?chemin=../db.sqlite").status_code == 404
 
 
+def test_reduite_tranches_comme_libvips(tmp_path):
+    """Versions web lues dans les tranches : même résultat que par libvips, dans les deux sens."""
+    import numpy as np
+    from app import fusion
+    rng = np.random.default_rng(3)
+    for sens in ("droite", "bas"):
+        fichiers = []
+        for i, n in enumerate((700, 1300, 450)):
+            w, h = (n, 900) if sens != "bas" else (900, n)
+            px = rng.integers(0, 256, (h, w, 4), dtype=np.uint8)
+            px[:40, :, 3] = 0; px[px[..., 3] == 0, :3] = 0
+            f = tmp_path / f"{sens}-{i}-{w}x{h}.rvba"
+            f.write_bytes(px.tobytes()); fichiers.append(f)
+        boite = (35, 20, 2410, 870)           # repère horizontal, comme fusionner()
+        a = np.asarray(fusion.reduite_tranches(fichiers, boite, sens, 300)).astype(int)
+        b = np.asarray(fusion._reduire(fusion._toile(fichiers, boite, sens), 300)).astype(int)
+        assert a.shape == b.shape and np.abs(a - b).max() <= 1, (sens, np.abs(a - b).max())
+
+
 def test_extraire_equivaut_a_appliquer():
     """Le recadrage économe en mémoire donne la même image que la rotation complète."""
     import numpy as np
