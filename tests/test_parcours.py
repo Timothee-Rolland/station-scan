@@ -602,3 +602,23 @@ def test_peinture_brun_gris_au_bord_gardee():
     c = detourage.contour(scan)
     assert c is not None and not c.couverture
     assert np.abs(c.haut[500:2300] - 300).max() < 4
+
+
+def test_vert_olive_au_bord_d_une_couverture_garde():
+    """Page de couverture : là où une peinture vert olive sombre touche directement le fond (sans bande
+    de couverture devant), elle n'est pas rognée de la largeur de couverture mesurée à côté."""
+    import numpy as np
+    from app import detourage
+    W, H, l = 4000, 2400, 40
+    papier = _peinture(W - 600, 1600)
+    papier[:, :12] = papier[:12] = 245
+    papier[-40:, 1200:2400] = 250
+    papier[-26:, 1200:2400] = (50, 68, 60)                 # liseré vert olive : 68 au plus, teinte 18
+    scan = np.full((H, W, 3), 5, np.uint8)
+    scan[300 - l:1900 + l, 600 - l:] = 48                 # couverture
+    scan[1900:1900 + l, 1800:3000] = 5                    # … absente sous la peinture
+    scan[300:1900, 600:] = papier
+    c = detourage.contour(scan)
+    assert c is not None and c.couverture
+    bas = c.bas[1900:2900]
+    assert np.abs(bas - 1900).max() < 5, (bas.min(), bas.max())

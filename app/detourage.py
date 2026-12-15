@@ -389,6 +389,24 @@ def _remplir(m, f, v, doigt, couverture):
     return np.where(ok, np.minimum(m, f), m).astype(np.float32)
 
 
+def _bande_peinte(v: np.ndarray, dehors: np.ndarray, dedans: np.ndarray) -> np.ndarray:
+    """Par colonne : la bande que la passe « couverture » retirerait (entre le bord large et le bord
+    strict) est-elle de la peinture ? Elle est alors sombre et nettement teintée ; une couverture reste grise, la tranche des autres pages est claire."""
+    H, W = v.shape[:2]
+    prof = np.arange(0, 40)
+    lig = np.clip(np.rint(dehors).astype(np.int32)[:, None] + 2 + prof[None], 0, H - 1)
+    Z = v[lig, np.arange(W)[:, None]].astype(np.int16)
+    dans = prof[None] < (dedans - dehors - 3)[:, None]
+    g = np.where(dans, Z.max(-1), np.nan)
+    t = np.where(dans, Z.max(-1) - Z.min(-1), np.nan)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        gm, tm = np.nanmedian(g, 1), np.nanmedian(t, 1)
+    peinte = np.where(dans.sum(1) >= 3, (tm >= TEINTE + 2) & (gm > 25) & (gm < 120), np.nan)
+    return _combler(_mediane(peinte, 61, 2)) > 0.5
+
+
 def _peinture_au_bord(v: np.ndarray, courbe: np.ndarray, doigts: np.ndarray) -> np.ndarray:
     """Une peinture sombre (brun, gris) qui touche le bord : le seuil relatif au papier blanc voisin la
     prend pour le fond et le bord y fait une encoche. Le fond du scanner reste presque noir (≤ 10),
@@ -496,8 +514,12 @@ def contour(img: np.ndarray, taille: tuple[int, int] | None = None, exact: bool 
     fins = {c: calcul(c, v, False) for c, v in cotes.items()}
     for c, largeur in couvertures.items():
         l = agrandir(c, largeur / k)
-        part = cv2.GaussianBlur((l > 8).astype(np.float32)[None], (0, 0), 25)[0]
-        fins[c] = fins[c] * (1 - part) + calcul(c, cotes[c] + l, True) * part
+        strict = calcul(c, cotes[c] + l, True)
+        large = l > 8
+        if exact and taille is None:
+            large &= ~_bande_peinte(_vue(img, c), fins[c], strict)
+        part = cv2.GaussianBlur(large.astype(np.float32)[None], (0, 0), 25)[0]
+        fins[c] = fins[c] * (1 - part) + strict * part
     if exact and taille is None:                 # peinture sombre au ras du bord (hors couverture)
         fins = {c: v if c in couvertures else _peinture_au_bord(_vue(img, c), v, doigts(c))
                 for c, v in fins.items()}
