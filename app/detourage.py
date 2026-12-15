@@ -20,6 +20,7 @@ import numpy as np
 log = logging.getLogger("station")
 
 SEUIL = 24          # fond noir du scanner : 3 à 8, poussières et bruit jusqu'à 20
+LUMIERE_COUVERTURE = 62  # une couverture noire scannée : 40 à 55 ; une peinture brun-gris : 65 et plus
 TEINTE_COUVERTURE = 7  # écart de couleur d'une couverture noire (une peinture sombre est teintée)
 TEINTE = 12         # écart entre couleurs au-delà duquel un pixel sombre est de la peinture
 REDUIT = 4          # première passe sur une image 4 fois plus petite
@@ -388,6 +389,43 @@ def _remplir(m, f, v, doigt, couverture):
     return np.where(ok, np.minimum(m, f), m).astype(np.float32)
 
 
+def _peinture_au_bord(v: np.ndarray, courbe: np.ndarray, doigts: np.ndarray) -> np.ndarray:
+    """Une peinture sombre (brun, gris) qui touche le bord : le seuil relatif au papier blanc voisin la
+    prend pour le fond et le bord y fait une encoche. Le fond du scanner reste presque noir (≤ 10),
+    la peinture bien au-dessus : là où le bord recule derrière la ligne du papier et où tout l'écart
+    est de la matière, le bord revient sur la matière."""
+    H, W = v.shape[:2]
+    if W < 1000:
+        return courbe
+    base = _combler(_mediane(courbe, 3001, 64))          # ligne du papier, au-dessus des encoches
+    recul = courbe - base
+    if recul.max() < 6:
+        return courbe
+    ii = np.arange(-90, 4)
+    lig = np.rint(base)[:, None] + ii[None]
+    g = v[np.clip(lig, 0, H - 1).astype(np.int32), np.arange(W)[:, None]].max(-1).astype(np.float32)
+    fond = np.median(g[:, :20], axis=1)                  # 90 à 70 px au-dehors de la ligne
+    seuil = np.maximum(SEUIL + 6, fond + 25)
+    mat = g > seuil[:, None]
+    n = len(ii)
+    quatre = np.zeros_like(mat)
+    quatre[:, :n - 3] = mat[:, :-3] & mat[:, 1:-2] & mat[:, 2:-1] & mat[:, 3:]
+    debut = np.where(quatre.any(1), quatre.argmax(1), n).astype(np.float32)   # premier px de matière
+    # demi-hauteur entre fond et matière pour le sous-pixel
+    j = np.clip(debut.astype(int), 1, n - 1)
+    a, b = g[np.arange(W), j - 1], g[np.arange(W), j]
+    mi = (fond + np.minimum(b, 80)) / 2
+    neuf = lig[:, 0] + debut - np.clip((b - mi) / np.maximum(b - a, 1), 0, 1)
+    # toute la bande entre ce début et l'ancien bord doit être de la matière
+    k = np.clip(np.rint(courbe - lig[:, 0]).astype(int), 0, n - 1)
+    cum = np.cumsum(np.c_[np.zeros(W), ~mat], axis=1)
+    trou = cum[np.arange(W), k] - cum[np.arange(W), np.minimum(j, k)]
+    ok = (debut < n) & (trou <= 1) & (neuf < courbe - 3) & (neuf > base - 6) & (fond < 20)
+    ok &= ~np.convolve(doigts.astype(np.float32), np.ones(241), "same").astype(bool)
+    ok = np.convolve(ok.astype(np.float32), np.ones(31) / 31, "same") > 0.6    # pas de colonnes isolées
+    return np.where(ok, np.minimum(courbe, neuf + 0.5), courbe).astype(np.float32)
+
+
 def contour(img: np.ndarray, taille: tuple[int, int] | None = None, exact: bool = True) -> Contour | None:
     """Contour du papier sur un scan (tableau H×L×3, ordre des couleurs indifférent).
 
@@ -422,9 +460,12 @@ def contour(img: np.ndarray, taille: tuple[int, int] | None = None, exact: bool 
         bande = np.flatnonzero((ecart > 15) & (ecart < 110) & ~simple[3])
         milieu = np.rint((strict[0] + simple[0]) / 2).astype(int)[bande]
         px = _vue(petit, c)[np.clip(milieu, 0, None), bande].astype(np.int16)
-        neutre = bande[(px.max(-1) - px.min(-1)) <= TEINTE_COUVERTURE]
+        gris = (px.max(-1) - px.min(-1)) <= TEINTE_COUVERTURE
+        neutre = bande[gris]
         if len(neutre) < 0.03 * len(ecart):
             continue
+        if np.median(px.max(-1)[gris]) > LUMIERE_COUVERTURE:
+            continue                    # brun-gris plus clair que le noir d'une couverture : de la peinture
         largeur = np.where(np.abs(ecart) <= 15, np.maximum(ecart, 0), np.nan)
         largeur[neutre] = ecart[neutre]
         largeur[simple[3]] = np.nan
@@ -457,6 +498,9 @@ def contour(img: np.ndarray, taille: tuple[int, int] | None = None, exact: bool 
         l = agrandir(c, largeur / k)
         part = cv2.GaussianBlur((l > 8).astype(np.float32)[None], (0, 0), 25)[0]
         fins[c] = fins[c] * (1 - part) + calcul(c, cotes[c] + l, True) * part
+    if exact and taille is None:                 # peinture sombre au ras du bord (hors couverture)
+        fins = {c: v if c in couvertures else _peinture_au_bord(_vue(img, c), v, doigts(c))
+                for c, v in fins.items()}
     if couvertures and exact and taille is None:
         fins = {c: _eplucher(_vue(img, c), _sous_la_main(_vue(img, c), v, doigts(c))) for c, v in fins.items()}
     cotes = fins

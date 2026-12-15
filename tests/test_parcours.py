@@ -587,3 +587,18 @@ def test_oeuvre_simple_detouree(client, tmp_path):
     with Image.open(arch / f"Autre ({v['code']}).png") as im:
         im.load(); assert "Autre" in str(im.info["xmp"]) and im.info.get("icc_profile")
     assert (arch / f"Autre ({v['code']}).jpg").exists()
+
+
+def test_peinture_brun_gris_au_bord_gardee():
+    """Une peinture brun-gris presque neutre qui touche le bord haut d'une page intérieure n'est ni prise
+    pour une couverture de carnet, ni rognée : le bord reste sur la ligne du papier."""
+    import numpy as np
+    from app import detourage
+    W, H = 3600, 2400
+    scan = np.full((H, W, 3), 5, np.uint8)
+    papier = _peinture(3400, 1600)
+    papier[:60, 400:2400] = (66, 70, 73)          # bande brun-gris de 60 px au ras du bord, sur 2000 px
+    scan[300:1900, 100:3500] = papier
+    c = detourage.contour(scan)
+    assert c is not None and not c.couverture
+    assert np.abs(c.haut[500:2300] - 300).max() < 4
