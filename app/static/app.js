@@ -159,6 +159,7 @@
         if (f.vignette) li.querySelector("img").src = f.vignette;
         else li.querySelector(".icone").textContent = f.image ? "🖼" : "📄";
         var a = li.querySelector("a"); a.href = f.url; a.textContent = f.nom;
+        if (f.telecharger) { a.removeAttribute("target"); a.setAttribute("download", f.nom); }   // gros fichiers : jamais dans un onglet
         var sm = document.createElement("small"); sm.textContent = taille(f.taille); a.appendChild(sm);
         if (f.vignette && f.image) {
           li.querySelector("img").onclick = function () { Visionneuse.ouvrir(f.nom.slice(-5) === ".webp" ? f.url : f.vignette, null); };

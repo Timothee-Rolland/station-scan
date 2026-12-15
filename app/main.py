@@ -798,6 +798,8 @@ def catalogue(limite: int = 60, q: str = ""):
                 break
             d["nb_parties"] = c.execute("SELECT COUNT(*) FROM parties WHERE oeuvre_id=? AND etat='pret'",
                                         (d["id"],)).fetchone()[0]
+            if not d.get("dossier") and (config.ARCHIVE_DIR / d["code"]).is_dir():   # toutes premières archives
+                d["dossier"] = d["code"]
             d["vignette"] = f"/media/web/{d['code']}-{imaging.VIGNETTE_PX}.webp"
             d["image"] = f"/media/web/{d['code']}-2000.webp"
             d.pop("assemblage", None)
@@ -959,10 +961,18 @@ def changer_cadrage(pid: int, cad: Optional[Cadrage] = None, auto: bool = False)
 
 def _dans_archives(chemin: str) -> Path:
     racine = config.ARCHIVE_DIR.resolve()
+    if any(m.startswith(".") for m in Path(chemin).parts):      # dossiers cachés (.en-cours-…) et « .. »
+        raise HTTPException(404)
     p = (racine / chemin).resolve()
     if p != racine and racine not in p.parents:
         raise HTTPException(404)
     return p
+
+
+def _ordre_naturel(nom: str):
+    """« partie 2 » avant « partie 10 »."""
+    import re
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", nom)]
 
 
 def _media_url(p: Path) -> str:
@@ -971,7 +981,8 @@ def _media_url(p: Path) -> str:
 
 
 IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
-VIGNETTE_MAX_OCTETS = 60 * 1024 * 1024     # au-delà (grands PNG de leporellos), pas de vignette calculée
+VIGNETTE_MAX_OCTETS = 60 * 1024 * 1024     # au-delà, pas de vignette calculée
+_verrou_vignettes = threading.Lock()       # une vignette à la fois : le Pi n'a que 1 Go
 
 
 @app.get("/api/dossiers")
@@ -988,10 +999,10 @@ def dossiers(chemin: str = ""):
         acc = f"{acc}/{morceau}" if acc else morceau
         parents.append({"nom": morceau, "chemin": acc})
     with db.tx() as c:
-        par_dossier = {r["dossier"]: dict(r) for r in c.execute(
-            "SELECT id, code, dossier FROM oeuvres WHERE etat='validee' AND dossier IS NOT NULL")}
+        par_dossier = {(r["dossier"] or r["code"]): dict(r) for r in c.execute(
+            "SELECT id, code, dossier FROM oeuvres WHERE etat='validee' AND code IS NOT NULL")}
     res = {"chemin": rel, "parents": parents, "dossiers": [], "fichiers": [], "oeuvre": par_dossier.get(rel)}
-    for e in sorted(p.iterdir(), key=lambda x: x.name.lower()):
+    for e in sorted(p.iterdir(), key=lambda x: _ordre_naturel(x.name)):
         if e.name.startswith("."):
             continue
         r = e.relative_to(racine).as_posix()
@@ -1007,10 +1018,11 @@ def dossiers(chemin: str = ""):
             vign = None
             if ext == ".webp":
                 vign = _media_url(e)
-            elif ext in IMAGES and taille <= VIGNETTE_MAX_OCTETS:
+            elif ext in (".jpg", ".jpeg") and taille <= VIGNETTE_MAX_OCTETS:   # JPEG : décodé en réduit
                 vign = f"/api/dossiers/vignette?chemin={quote(r)}&v={int(e.stat().st_mtime)}"
             res["fichiers"].append({"nom": e.name, "chemin": r, "taille": taille, "url": _media_url(e),
-                                    "image": ext in IMAGES, "vignette": vign})
+                                    "image": ext in IMAGES, "vignette": vign,
+                                    "telecharger": taille > 20 * 1024 * 1024 or ext not in (".webp", ".txt")})
     return res
 
 
@@ -1019,23 +1031,18 @@ def vignette_dossier(chemin: str):
     """Petite vignette d'une image des archives, calculée une fois puis gardée."""
     import hashlib
     p = _dans_archives(chemin)
-    if not p.is_file() or p.suffix.lower() not in IMAGES or p.stat().st_size > VIGNETTE_MAX_OCTETS:
+    if not p.is_file() or p.suffix.lower() not in (".jpg", ".jpeg") or p.stat().st_size > VIGNETTE_MAX_OCTETS:
         raise HTTPException(404)
     cle = hashlib.sha1(f"{p}|{p.stat().st_mtime}".encode()).hexdigest()
     dest = config.WORK_DIR / "vignettes" / f"{cle}.webp"
-    if not dest.exists():
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if p.suffix.lower() == ".png":        # garder la transparence
-            from PIL import Image
-            with Image.open(p) as im:
-                im.thumbnail((imaging.VIGNETTE_PX, imaging.VIGNETTE_PX))
-                img = im.convert("RGBA")
-        else:
-            img = imaging._ouvrir(p, cote_min=imaging.VIGNETTE_PX)
-        img.thumbnail((imaging.VIGNETTE_PX, imaging.VIGNETTE_PX))
-        t = dest.with_suffix(".tmp.webp")
-        (img if img.mode in ("RGB", "RGBA") else img.convert("RGBA")).save(t, "WEBP", quality=75)
-        t.replace(dest)
+    with _verrou_vignettes:
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            img = imaging._ouvrir(p, cote_min=imaging.VIGNETTE_PX)   # JPEG décodé directement en réduit
+            img.thumbnail((imaging.VIGNETTE_PX, imaging.VIGNETTE_PX))
+            t = dest.with_suffix(".tmp.webp")
+            img.convert("RGB").save(t, "WEBP", quality=75)
+            t.replace(dest)
     return FileResponse(dest, headers={"Cache-Control": "private, max-age=86400"})
 
 

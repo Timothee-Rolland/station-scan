@@ -389,6 +389,13 @@ def test_dossiers_des_archives(client, tmp_path):
     orig = client.get("/api/dossiers", params={"chemin": d["chemin"] + "/Scans d'origine"}).json()["fichiers"][0]
     assert client.get(orig["vignette"]).headers["content-type"] == "image/webp"
     assert client.get("/api/dossiers?chemin=../..").status_code == 404           # pas de sortie des archives
+    cache = tmp_path / "archives" / "Sans série" / ".en-cours-x"; cache.mkdir()
+    assert client.get("/api/dossiers", params={"chemin": "Sans série/.en-cours-x"}).status_code == 404
+    pv = tmp_path / "archives" / "Sans série" / d["nom"] / "Versions web"
+    for n in (10, 2, 1):
+        (pv / f"x - partie {n} - 800 px.webp").write_bytes(b"")
+    noms = [f["nom"] for f in client.get("/api/dossiers", params={"chemin": d["chemin"] + "/Versions web"}).json()["fichiers"]]
+    assert [n for n in noms if n.startswith("x - ")] == [f"x - partie {n} - 800 px.webp" for n in (1, 2, 10)]
     assert client.get("/api/dossiers/vignette?chemin=../db.sqlite").status_code == 404
 
 
