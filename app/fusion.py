@@ -40,6 +40,7 @@ COIN = 60             # px écartés près d'un coin ou d'un décrochement du bo
 MARCHE_CARNET = 14    # décrochement (px, sur 64 px) entre la couverture du carnet et la feuille
 DEBORD = 250          # px lus au-delà du cadre d'une page redressée
 REDRESSE_MAX = 150    # redressement maximal d'un bord
+PLI_MIN = 0.25        # ressemblance des plis et du grain (vrais raccords : 0,3 à 0,9 ; faux : moins de 0,1)
 MARGE_BOITE = 8       # px gardés autour du papier dans le cadre d'une page
 
 
@@ -382,6 +383,38 @@ def _a_hauteur(avant: Page, page: Page, pos, p) -> tuple[float, float]:
     return p[0], pos[1] + (h0 + b0 - h1 - b1) / 2
 
 
+def _relief(px, al) -> tuple[np.ndarray, np.ndarray]:
+    """Plis, grain et taches du papier, sans la teinte : image réduite au quart et zone valable."""
+    import cv2
+    h, w = px.shape[0] // 4 * 4, px.shape[1] // 4 * 4
+    reduire = lambda im: cv2.resize(im[:h, :w], (w // 4, h // 4), interpolation=cv2.INTER_AREA)
+    m = cv2.erode((al > 250).astype(np.float32), np.ones((25, 25), np.uint8))
+    g, m = reduire(_gris(px).astype(np.float32)), (reduire(m) > 0.99).astype(np.float32)
+    flou = lambda im: cv2.GaussianBlur(im, (0, 0), 8)
+    return np.clip((g - flou(g * m) / np.maximum(flou(m), 1e-3)) * m, -12, 12), m
+
+
+def _accorder_blanc(A, ka, B, kb) -> tuple[int, int] | None:
+    """Raccord d'une zone presque blanche, que le dessin ne donne pas : le pli et le grain du papier s'y
+    voient dans les deux scans. `A` : fin d'une page, `B` : début de la suivante, déjà à la même hauteur.
+    Renvoie (largeur commune, décalage en hauteur) en px, ou None."""
+    (a, ma), (b, mb) = _relief(A, ka), _relief(B, kb)
+    h, n, t = a.shape[0], min(a.shape[1], b.shape[1]), 12
+    res = []
+    for l in range(30, n):
+        x, mx = a[t:h - t, a.shape[1] - l:], ma[t:h - t, a.shape[1] - l:]
+        for dy in range(-t, t + 1, 2):
+            y, my = b[t + dy:h - t + dy, :l], mb[t + dy:h - t + dy, :l]
+            if (mx * my).sum() < 0.3 * l * h:
+                continue
+            c = float((x * y).sum() / np.sqrt(((x * my) ** 2).sum() * ((y * mx) ** 2).sum() + 1e-6))
+            res.append((c * min(1.0, (l / 60) ** 0.25), c, l, dy))
+    if not res:
+        return None
+    _, c, l, dy = max(res)
+    return (4 * l, -4 * dy) if c >= PLI_MIN else None
+
+
 def _gris(px):
     import cv2
     return cv2.GaussianBlur(cv2.cvtColor(px, cv2.COLOR_BGR2GRAY), (0, 0), 1)
@@ -645,6 +678,15 @@ def fusionner(fichiers, cadres, angles, jointures, sens: str, dossier: Path,
         g, d = page.limites()
         if bande is not None:
             x0, pa, ka, fin = bande
+            if not jointures[i - 1].fiable:
+                q = min(FENETRE, fin - x0, d - g)
+                B, KB = page.bande(g, g + q, (0.0, pos[i][1]), haut, H)
+                trouve = _accorder_blanc(pa[:, fin - q - x0:fin - x0], ka[:, fin - q - x0:fin - x0], B, KB)
+                del B, KB
+                if trouve:
+                    dx, dy = fin - trouve[0] - g - pos[i][0], trouve[1]
+                    for j in range(i, n):
+                        pos[j] = (pos[j][0] + dx, pos[j][1] + (dy if j == i else 0))
             a, z = int(pos[i][0]) + g, min(fin, x0 + pa.shape[1])
             marge = min(90, max(2, (z - a) // 10))
             a, z = max(x0, a + marge), z - marge
@@ -675,6 +717,8 @@ def fusionner(fichiers, cadres, angles, jointures, sens: str, dossier: Path,
             bande = None
         # la part de cette page seule, puis la bande gardée pour le raccord suivant
         bout = int(pos[i][0]) + page.taille[0] + 40 if i == n - 1 else max(debut, int(pos[i + 1][0]))
+        if i < n - 1 and not jointures[i].fiable:  # place incertaine : garder de quoi la chercher
+            bout = max(debut, min(bout, int(pos[i][0]) + d - FENETRE))
         for xa in range(debut, bout, TRANCHE):
             tr.ajouter(*page.bande(xa, min(bout, xa + TRANCHE), pos[i], haut, H))
         if i < n - 1:

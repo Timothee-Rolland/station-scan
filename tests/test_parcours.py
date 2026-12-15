@@ -676,6 +676,28 @@ def test_bord_du_papier_suivi_devant_une_main():
     assert any(a < 2400 and z > 3200 for a, z, _ in c.mains["bas"])
 
 
+def test_raccord_sur_papier_blanc():
+    """Zone commune sans dessin : le pli et le grain du papier donnent le raccord ; deux papiers sans rapport
+    n'en donnent pas."""
+    import cv2
+    import numpy as np
+    from app import fusion
+    rng = np.random.default_rng(3)
+
+    def papier(w):
+        p = 246 + cv2.GaussianBlur(rng.normal(0, 14, (1600, w)).astype(np.float32), (0, 0), 3)
+        p[:, 2000:2006] -= 25                                  # le pli
+        return np.repeat(np.clip(p, 0, 255).astype(np.uint8)[..., None], 3, 2)
+
+    p = papier(4000)
+    bruit = lambda a: np.clip(a + rng.normal(0, 2, a.shape), 0, 255).astype(np.uint8)
+    A, B = bruit(p[100:1500, 800:2200]), bruit(p[84:1484, 1700:3100])     # 500 px communs, B 16 px plus bas
+    k = np.full(A.shape[:2], 255, np.uint8)
+    assert fusion._accorder_blanc(A, k, B, k) == (500, -16)
+    autre = papier(4000)
+    assert fusion._accorder_blanc(A, k, autre[100:1500, 300:1700], k) is None
+
+
 def test_page_redressee(tmp_path):
     """Bout de page soulevé de la vitre (l'image y rétrécit) : bords rendus droits, rien de coupé."""
     import numpy as np
