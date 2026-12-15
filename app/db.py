@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS parties (
     cree_le TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE TABLE IF NOT EXISTS reglages (cle TEXT PRIMARY KEY, valeur TEXT);
+CREATE TABLE IF NOT EXISTS codes_retires (code TEXT PRIMARY KEY);  -- codes provisoires remplacés : jamais redonnés
 """
 
 TECHNIQUES_DEPART = [

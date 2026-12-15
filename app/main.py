@@ -124,7 +124,8 @@ def _nouveau_code(c, oeuvre: dict) -> str:
     while True:
         n += 1
         code = former(n)
-        if not c.execute("SELECT 1 FROM oeuvres WHERE code=?", (code,)).fetchone():
+        if not c.execute("SELECT 1 FROM oeuvres WHERE code=? UNION SELECT 1 FROM codes_retires WHERE code=?",
+                         (code, code)).fetchone():
             return code
 
 
@@ -854,6 +855,7 @@ def _corriger(oid: int, f: Correction) -> dict:
         if "-XX-" in f"-{ancien_code}-" and o["annee"]:
             o["code"] = _nouveau_code(c, o)
             c.execute("UPDATE oeuvres SET code=? WHERE id=?", (o["code"], oid))
+            c.execute("INSERT OR IGNORE INTO codes_retires (code) VALUES (?)", (ancien_code,))
             for v in config.WEB_DIR.glob(f"{ancien_code}-*.webp"):
                 v.rename(v.with_name(o["code"] + v.name[len(ancien_code):]))
         noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}

@@ -359,6 +359,10 @@ def test_code_provisoire_remplace_quand_l_annee_est_connue(client, tmp_path):
     assert arch.is_dir() and not list(arch.rglob(f"*({v['code']})*"))   # plus aucun fichier à l'ancien code
     import json
     assert json.loads((arch / ".fiche.json").read_text())["codes_precedents"] == [v["code"]]
+    # le code provisoire libéré n'est jamais redonné à une autre œuvre
+    o2 = client.post("/api/oeuvres", json={"format": "a3", "titre": "Autre sans date"}).json()
+    client.post(f"/api/oeuvres/{o2['id']}/scanner"); attendre(client, o2["id"])
+    assert valider(client, o2["id"])["code"] != v["code"]
     # une fois l'année connue, le code ne bouge plus
     r = client.put(f"/api/oeuvres/{o['id']}/fiche", json={"titre": "Avec date", "annee": 2018})
     assert r.json()["code"] == nouveau
