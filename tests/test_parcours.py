@@ -368,6 +368,30 @@ def test_code_provisoire_remplace_quand_l_annee_est_connue(client, tmp_path):
     assert r.json()["code"] == nouveau
 
 
+def test_dossiers_des_archives(client, tmp_path):
+    o = client.post("/api/oeuvres", json={"format": "a3", "titre": "Vue", "annee": 2021}).json()
+    client.post(f"/api/oeuvres/{o['id']}/scanner"); attendre(client, o["id"])
+    v = valider(client, o["id"])
+    r = client.get("/api/dossiers").json()
+    assert [d["nom"] for d in r["dossiers"]] == ["Sans série"] and r["parents"][0]["nom"] == "Archives"
+    serie = client.get("/api/dossiers?chemin=" + r["dossiers"][0]["chemin"]).json()
+    d = serie["dossiers"][0]
+    assert d["oeuvre"] and d["vignette"] and d["nom"] == f"Vue - 2021 ({v['code']})"
+    dans = client.get("/api/dossiers", params={"chemin": d["chemin"]}).json()
+    assert dans["oeuvre"]["code"] == v["code"] and len(dans["parents"]) == 3
+    noms = [f["nom"] for f in dans["fichiers"]]
+    assert "Fiche.txt" in noms and not any(n.startswith(".") for n in noms)
+    assert {x["nom"] for x in dans["dossiers"]} >= {"Scans d'origine", "Versions web"}
+    for f in dans["fichiers"]:
+        assert client.get(f["url"]).status_code == 200
+        if f["vignette"]:
+            assert client.get(f["vignette"]).status_code == 200
+    orig = client.get("/api/dossiers", params={"chemin": d["chemin"] + "/Scans d'origine"}).json()["fichiers"][0]
+    assert client.get(orig["vignette"]).headers["content-type"] == "image/webp"
+    assert client.get("/api/dossiers?chemin=../..").status_code == 404           # pas de sortie des archives
+    assert client.get("/api/dossiers/vignette?chemin=../db.sqlite").status_code == 404
+
+
 def test_extraire_equivaut_a_appliquer():
     """Le recadrage économe en mémoire donne la même image que la rotation complète."""
     import numpy as np

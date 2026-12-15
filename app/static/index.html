@@ -33,7 +33,8 @@
     <button class="btn principal geant" id="btn-nouvelle">＋ Nouvelle œuvre</button>
     <div class="titre-ligne">
       <h2>Dernières œuvres enregistrées</h2>
-      <button class="btn lien" id="btn-tout-voir">Tout voir · chercher</button>
+      <span><button class="btn lien" id="btn-tout-voir">Tout voir · chercher</button>
+      <button class="btn lien" id="btn-dossiers">📁 Dossiers</button></span>
     </div>
     <div id="catalogue" class="grille"></div>
     <p id="catalogue-vide" class="discret" hidden>Aucune œuvre pour l'instant.</p>
@@ -46,6 +47,15 @@
     <div id="catalogue-complet" class="grille"></div>
   </section>
 
+  <!-- DOSSIERS DES ARCHIVES -->
+  <section id="ecran-dossiers" class="ecran" hidden>
+    <nav id="fil-dossiers" class="fil"></nav>
+    <button class="btn" id="btn-dossier-fiche" hidden>Voir la fiche de l'œuvre</button>
+    <div id="liste-dossiers" class="grille"></div>
+    <ul id="liste-fichiers" class="fichiers"></ul>
+    <p id="dossier-vide" class="discret" hidden>Ce dossier est vide.</p>
+  </section>
+
   <!-- UNE ŒUVRE ENREGISTRÉE -->
   <section id="ecran-oeuvre" class="ecran" hidden>
     <div class="verif">
@@ -55,6 +65,7 @@
         <dl class="fiche-lue" id="oeuvre-fiche"></dl>
         <button class="btn" id="btn-corriger">✎ Modifier le nom et la fiche</button>
         <button class="btn" id="btn-refusion" hidden>↻ Refaire la fusion</button>
+        <button class="btn" id="btn-voir-dossier">📁 Voir le dossier</button>
       </div>
     </div>
   </section>

@@ -955,6 +955,90 @@ def changer_cadrage(pid: int, cad: Optional[Cadrage] = None, auto: bool = False)
     return lire(p["oeuvre_id"])
 
 
+# ---------- dossiers des archives, tels qu'on les voit sur le disque ----------
+
+def _dans_archives(chemin: str) -> Path:
+    racine = config.ARCHIVE_DIR.resolve()
+    p = (racine / chemin).resolve()
+    if p != racine and racine not in p.parents:
+        raise HTTPException(404)
+    return p
+
+
+def _media_url(p: Path) -> str:
+    from urllib.parse import quote
+    return "/media/" + quote(p.resolve().relative_to(config.DATA_DIR.resolve()).as_posix())
+
+
+IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff"}
+VIGNETTE_MAX_OCTETS = 60 * 1024 * 1024     # au-delà (grands PNG de leporellos), pas de vignette calculée
+
+
+@app.get("/api/dossiers")
+def dossiers(chemin: str = ""):
+    """Contenu d'un dossier des archives : séries, œuvres, puis fichiers (fichiers cachés exclus)."""
+    from urllib.parse import quote
+    p = _dans_archives(chemin)
+    if not p.is_dir():
+        raise HTTPException(404, "Dossier introuvable")
+    racine = config.ARCHIVE_DIR.resolve()
+    rel = "" if p == racine else p.relative_to(racine).as_posix()
+    parents, acc = [{"nom": "Archives", "chemin": ""}], ""
+    for morceau in (rel.split("/") if rel else []):
+        acc = f"{acc}/{morceau}" if acc else morceau
+        parents.append({"nom": morceau, "chemin": acc})
+    with db.tx() as c:
+        par_dossier = {r["dossier"]: dict(r) for r in c.execute(
+            "SELECT id, code, dossier FROM oeuvres WHERE etat='validee' AND dossier IS NOT NULL")}
+    res = {"chemin": rel, "parents": parents, "dossiers": [], "fichiers": [], "oeuvre": par_dossier.get(rel)}
+    for e in sorted(p.iterdir(), key=lambda x: x.name.lower()):
+        if e.name.startswith("."):
+            continue
+        r = e.relative_to(racine).as_posix()
+        if e.is_dir():
+            o = par_dossier.get(r)
+            vign = config.WEB_DIR / f"{o['code']}-{imaging.VIGNETTE_PX}.webp" if o else None
+            res["dossiers"].append({
+                "nom": e.name, "chemin": r, "elements": sum(1 for x in e.iterdir() if not x.name.startswith(".")),
+                "vignette": _url(vign) if vign and vign.exists() else None, "oeuvre": bool(o)})
+        else:
+            taille = e.stat().st_size
+            ext = e.suffix.lower()
+            vign = None
+            if ext == ".webp":
+                vign = _media_url(e)
+            elif ext in IMAGES and taille <= VIGNETTE_MAX_OCTETS:
+                vign = f"/api/dossiers/vignette?chemin={quote(r)}&v={int(e.stat().st_mtime)}"
+            res["fichiers"].append({"nom": e.name, "chemin": r, "taille": taille, "url": _media_url(e),
+                                    "image": ext in IMAGES, "vignette": vign})
+    return res
+
+
+@app.get("/api/dossiers/vignette")
+def vignette_dossier(chemin: str):
+    """Petite vignette d'une image des archives, calculée une fois puis gardée."""
+    import hashlib
+    p = _dans_archives(chemin)
+    if not p.is_file() or p.suffix.lower() not in IMAGES or p.stat().st_size > VIGNETTE_MAX_OCTETS:
+        raise HTTPException(404)
+    cle = hashlib.sha1(f"{p}|{p.stat().st_mtime}".encode()).hexdigest()
+    dest = config.WORK_DIR / "vignettes" / f"{cle}.webp"
+    if not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if p.suffix.lower() == ".png":        # garder la transparence
+            from PIL import Image
+            with Image.open(p) as im:
+                im.thumbnail((imaging.VIGNETTE_PX, imaging.VIGNETTE_PX))
+                img = im.convert("RGBA")
+        else:
+            img = imaging._ouvrir(p, cote_min=imaging.VIGNETTE_PX)
+        img.thumbnail((imaging.VIGNETTE_PX, imaging.VIGNETTE_PX))
+        t = dest.with_suffix(".tmp.webp")
+        (img if img.mode in ("RGB", "RGBA") else img.convert("RGBA")).save(t, "WEBP", quality=75)
+        t.replace(dest)
+    return FileResponse(dest, headers={"Cache-Control": "private, max-age=86400"})
+
+
 @app.get("/media/{chemin:path}")
 def media(chemin: str):
     p = (config.DATA_DIR / chemin).resolve()
