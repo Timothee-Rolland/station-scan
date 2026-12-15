@@ -50,7 +50,7 @@ def test_parcours_simple(client):
     o = attendre(client, o["id"])
     assert o["etat"] == "verification"
     p = o["parties"][0]
-    assert p["etat"] == "pret" and set(p["controles"]) == {"nettete", "lumiere", "bords"}
+    assert p["etat"] == "pret" and set(p["controles"]) == {"nettete", "lumiere", "bords", "alertes"}
     assert client.get(p["apercu"]).status_code == 200
     v = valider(client, o['id'])
     assert v["code"] == "A-VIV-24-001" and v["largeur_cm"] > 5
@@ -191,9 +191,10 @@ def test_assemblage_leporello(client, tmp_path):
     v = valider(client, o['id'])
     lib = f"Sans titre ({v['code']})"
     arch = tmp_path / "archives" / "Sans série" / lib
-    with Image.open(arch / f"{lib}.jpg") as im:
+    with Image.open(arch / f"{lib}.png") as im:
         assert abs(im.width - 3000) < 15, im.size
-    assert (arch / "Scans partiels" / f"{lib} - partie 2.jpg").exists()
+    assert not list(arch.glob("*.jpg")) and not (arch / "Scans partiels").exists()      # pas de JPEG
+    assert client.get(f"/api/parties/{v['parties'][1]['id']}/zone?x0=0.4&y0=0.4&x1=0.6&y1=0.6").status_code == 200
     assert (arch / "Versions web" / f"{lib} - 800 px.webp").exists()
     assert (arch / "Versions web" / f"{lib} - partie 2 - 800 px.webp").exists()
     origines = sorted((arch / "Scans d'origine").iterdir())        # fichiers du scanner, intacts
@@ -214,9 +215,8 @@ def test_assemblage_leporello(client, tmp_path):
         time.sleep(0.2)
     assert o["code"] == v["code"] and o["etat"] == "validee"
     anciens = list(arch.glob("Fusion précédente du *"))
-    assert len(anciens) == 1 and (anciens[0] / f"{lib}.jpg").exists()
-    assert (anciens[0] / "Scans partiels" / f"{lib} - partie 2.jpg").exists()
-    with Image.open(arch / f"{lib}.jpg") as im:
+    assert len(anciens) == 1 and (anciens[0] / f"{lib}.png").exists()
+    with Image.open(arch / f"{lib}.png") as im:
         assert abs(im.width - 3000) < 15, im.size
     assert (arch / "Fiche.txt").exists() and len(list((arch / "Scans d'origine").iterdir())) == 3
     assert not list((tmp_path / "archives").rglob(".refonte-*"))
@@ -397,7 +397,7 @@ def test_detourage_bord_ondule_peinture_sombre_et_doigt():
     from app import detourage
     scan, haut, bas = _sur_capot_ouvert(_peinture(3600, 2400))
     c = detourage.contour(np.asarray(scan)[..., ::-1])
-    assert c is not None and set(c.visibles) == {"haut", "bas", "gauche", "droite"} and not c.couverture
+    assert c is not None and set(c.visibles) == {"haut", "bas", "gauche", "droite"}
     x = np.arange(200, 3400)
     eh, eb = c.haut[x] - haut[x], bas[x] - c.bas[x]
     doigt = np.abs(x - 3600 * 0.7) < 220
@@ -409,8 +409,8 @@ def test_detourage_bord_ondule_peinture_sombre_et_doigt():
     assert abs(np.median(c.gauche[600:2000]) - 120) < 3 and abs(np.median(c.droite[600:2000]) - 3479) < 3
 
 
-def test_couverture_noire_enlevee_sans_la_peinture_sombre():
-    """Carnet : la couverture gris neutre autour du papier disparaît, pas la peinture presque noire."""
+def test_couverture_du_carnet_gardee():
+    """Carnet : la couverture gris neutre qui dépasse autour du papier reste ; seul le fond du scanner part."""
     import numpy as np
     from app import detourage
     W, H, l = 4000, 2400, 40
@@ -421,11 +421,11 @@ def test_couverture_noire_enlevee_sans_la_peinture_sombre():
     scan[300 - l:1900 + l, 600 - l:] = 48                 # couverture
     scan[300:1900, 600:] = papier
     c = detourage.contour(scan)
-    assert c is not None and c.couverture
-    assert np.abs(c.haut[1000:-300] - 300).max() < 4
-    assert np.abs(c.gauche[700:1500] - 600).max() < 4      # hors des coins, suivis moins finement
+    assert c is not None
+    assert np.abs(c.haut[1000:-300] - (300 - l)).max() < 4
+    assert np.abs(c.gauche[700:1500] - (600 - l)).max() < 4
     bas = c.bas[1000:-300]
-    assert np.abs(bas - 1900).max() < 8, (bas.min(), bas.max())
+    assert np.abs(bas - (1899 + l)).max() < 4, (bas.min(), bas.max())
 
 
 @pytest.mark.parametrize("bas_main", [1250, 1700])
@@ -487,12 +487,11 @@ def _scans_leporello(tmp_path, sens="droite", deforme=True):
 
 
 @pytest.mark.parametrize("sens", ["droite", "bas"])
-def test_fusion_detouree(tmp_path, monkeypatch, sens):
-    """Raccords déformés rattrapés, fond transparent, aucun trou, JPEG réduit au-delà de sa limite."""
+def test_fusion_detouree(tmp_path, sens):
+    """Raccords déformés rattrapés, fond transparent, aucun trou."""
     import numpy as np
     from PIL import Image
     from app import assemblage as A, fusion
-    monkeypatch.setattr(A, "JPEG_MAX", 3000)
     chemins, vrai = _scans_leporello(tmp_path, sens)
     apercus, cadres, ref = [], [], None
     for c in chemins:
@@ -503,13 +502,11 @@ def test_fusion_detouree(tmp_path, monkeypatch, sens):
     js = [A._a_l_echelle(j, ref) for j in js]
     tr, boite, bilan = fusion.fusionner(chemins, cadres, [0.0] * 3, js, sens, tmp_path / "t")
     assert all(b["blocs"] > 20 and b["ecart"] < 0.6 and b["saut"] < 0.5 and b["saut_max"] < 1.5 for b in bilan), bilan
-    png, jpg = tmp_path / "x.png", tmp_path / "x.jpg"
-    (W, H), f = fusion.ecrire(tr, boite, sens, png, jpg, 300)
+    png = tmp_path / "x.png"
+    W, H = fusion.ecrire(tr, boite, sens, png, 300)
     with Image.open(png) as im:
         assert im.mode == "RGBA" and im.size == (W, H) and round(im.info["dpi"][0]) == 300
         z = np.asarray(im)
-    with Image.open(jpg) as im:
-        assert max(im.size) == 3000 and im.getpixel((1, 1)) >= (250, 250, 250)
     if sens == "bas":
         z = z.transpose(1, 0, 2)
     assert abs(z.shape[1] - 5760) < 12, z.shape                  # 6000 moins les deux bandes noires
@@ -550,6 +547,43 @@ def test_lot_suspect_signale(client, tmp_path):
     assert len(t) == 2 and "1 et 2 montrent la même chose" in t[0] and "4 et 5 ne se raccordent pas" in t[1], t
 
 
+def test_alertes_juste_apres_le_scan(client, tmp_path):
+    """Bon enchaînement : pas d'alerte. Partie qui ne suit pas : à refaire tout de suite ; « Garder ce scan »
+    fait taire l'alerte, et refaire la partie la recalcule."""
+    from PIL import Image
+    chemins, _ = _scans_leporello(tmp_path, deforme=False)
+    pages = [Image.open(c).convert("RGB") for c in chemins]
+    o = client.post("/api/oeuvres", json={"format": "plusieurs"}).json()
+    alertes = lambda o, n: [p for p in o["parties"] if p["numero"] == n][0]["controles"]["alertes"]
+    for i in (0, 1):
+        o = _deposer(client, o["id"], pages[i], tmp_path, f"a{i}.jpg")
+        assert "raccord" not in alertes(o, i + 1), alertes(o, i + 1)
+    o = _deposer(client, o["id"], pages[1], tmp_path, "encore.jpg")
+    assert "même scan" in alertes(o, 3)["raccord"]["texte"]
+    p3 = [p for p in o["parties"] if p["numero"] == 3][0]
+    o = client.post(f"/api/parties/{p3['id']}/garder").json()
+    assert alertes(o, 3) == {}
+    o = _deposer(client, o["id"], pages[2], tmp_path, "a2.jpg", refaire=3)
+    assert "raccord" not in alertes(o, 3)
+
+
+def test_alerte_main_et_page_soulevee(tmp_path):
+    import numpy as np
+    from PIL import Image
+    from app import controle
+    W, H = 4000, 2400
+    for leve, main in ((0, False), (70, False), (0, True)):
+        u = np.clip((np.arange(W) - 3500) / 500, 0, 1) * leve
+        y = np.arange(H)[:, None]
+        scan = np.full((H, W, 3), 5, np.uint8)
+        if main:
+            scan[1500:, 1500:2300] = (190, 150, 120)
+        dedans = (y > 400 + u[None]) & (y < 2000 - u[None])
+        scan[dedans] = np.broadcast_to(_peinture(W, H, cases=120), scan.shape)[dedans]
+        f = tmp_path / "p.png"; Image.fromarray(scan).save(f)
+        assert set(controle.apres_scan(f, 600)) == ({"soulevee"} if leve else {"main"} if main else set())
+
+
 def test_metadonnees_png(tmp_path):
     from PIL import Image
     from app import imaging, metadonnees
@@ -568,7 +602,7 @@ def test_metadonnees_png(tmp_path):
 
 
 def test_oeuvre_simple_detouree(client, tmp_path):
-    """Une seule feuille sur capot ouvert : PNG transparent et JPEG blanc, suivis par la correction de fiche."""
+    """Une seule feuille sur capot ouvert : PNG transparent, suivi par la correction de fiche."""
     from PIL import Image
     scan, _, _ = _sur_capot_ouvert(_peinture(2400, 1600))
     o = client.post("/api/oeuvres", json={"format": "a3", "titre": "Feuille"}).json()
@@ -586,12 +620,12 @@ def test_oeuvre_simple_detouree(client, tmp_path):
     arch = tmp_path / "archives" / "Sans série" / f"Autre ({v['code']})"
     with Image.open(arch / f"Autre ({v['code']}).png") as im:
         im.load(); assert "Autre" in str(im.info["xmp"]) and im.info.get("icc_profile")
-    assert (arch / f"Autre ({v['code']}).jpg").exists()
+    assert not list(arch.glob("*.jpg"))
 
 
 def test_peinture_brun_gris_au_bord_gardee():
-    """Une peinture brun-gris presque neutre qui touche le bord haut d'une page intérieure n'est ni prise
-    pour une couverture de carnet, ni rognée : le bord reste sur la ligne du papier."""
+    """Une peinture brun-gris presque neutre qui touche le bord haut d'une page intérieure n'est pas
+    rognée : le bord reste sur la ligne du papier."""
     import numpy as np
     from app import detourage
     W, H = 3600, 2400
@@ -600,7 +634,7 @@ def test_peinture_brun_gris_au_bord_gardee():
     papier[:60, 400:2400] = (66, 70, 73)          # bande brun-gris de 60 px au ras du bord, sur 2000 px
     scan[300:1900, 100:3500] = papier
     c = detourage.contour(scan)
-    assert c is not None and not c.couverture
+    assert c is not None
     assert np.abs(c.haut[500:2300] - 300).max() < 4
 
 
@@ -619,9 +653,47 @@ def test_vert_olive_au_bord_d_une_couverture_garde():
     scan[1900:1900 + l, 1800:3000] = 5                    # … absente sous la peinture
     scan[300:1900, 600:] = papier
     c = detourage.contour(scan)
-    assert c is not None and c.couverture
+    assert c is not None
     bas = c.bas[1900:2900]
     assert np.abs(bas - 1900).max() < 5, (bas.min(), bas.max())
+
+
+def test_bord_du_papier_suivi_devant_une_main():
+    """Une main large tient la feuille par le bas, là où le papier s'incurve : le bord suit le papier."""
+    import numpy as np
+    from app import detourage
+    W, H = 4000, 2400
+    x, y = np.arange(W), np.arange(H)[:, None]
+    bas = 1800 + 45 * np.sin(x / 900)
+    scan = np.full((H, W, 3), 5, np.uint8)
+    scan[1500:, 2300:3300] = (120, 150, 190)              # une main, jusqu'au bord de la vitre
+    scan[1500:, 600:1100] = (46, 34, 30)                  # une manche sombre
+    papier = (y > 300) & (y <= bas[None])
+    scan[papier] = np.broadcast_to(_peinture(W, H, cases=120), scan.shape)[papier]
+    c = detourage.contour(scan)
+    e = np.abs(c.bas[300:-300] - bas[300:-300])
+    assert np.percentile(e, 98) < 4, np.percentile(e, 98)
+    assert any(a < 2400 and z > 3200 for a, z, _ in c.mains["bas"])
+
+
+def test_page_redressee(tmp_path):
+    """Bout de page soulevé de la vitre (l'image y rétrécit) : bords rendus droits, rien de coupé."""
+    import numpy as np
+    from PIL import Image
+    from app import fusion
+    W, H = 4000, 2400
+    u = np.clip((np.arange(W) - 3300) / 700, 0, 1) ** 2 * 40
+    papier = _peinture(W, 1600, cases=100)
+    scan = np.full((H, W, 3), 5, np.uint8)
+    for i in range(W):
+        y = np.arange(int(400 + u[i]), int(2000 - u[i]))
+        scan[y, i] = papier[np.clip(((y - 400 - u[i]) * 1600 / (1600 - 2 * u[i])).astype(int), 0, 1599), i]
+    f = tmp_path / "p.png"; Image.fromarray(scan).save(f)
+    p = fusion.Page(f)
+    assert 30 < p.redresser() < 60
+    _, al = p.bande(100, W - 100, (0.0, 0.0), 0, H)
+    haut, bas = (al > 127).argmax(0), H - 1 - (al[::-1] > 127).argmax(0)
+    assert np.ptp(haut) <= 4 and np.ptp(bas) <= 4, (np.ptp(haut), np.ptp(bas))
 
 
 def test_couture_sans_encoche_quand_les_bords_sont_decales():

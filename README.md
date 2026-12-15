@@ -29,12 +29,12 @@ Tests : `.venv/bin/pip install pytest httpx && .venv/bin/python -m pytest -q`
 | Fiche | Série (ou nouvelle série, de zéro ou copiée d'une existante), titre facultatif, techniques (+ ajout), format, date (année, mois, « vers ») |
 | Scanner | Pose l'œuvre, touche « Scanner » (ou le bouton « Œuvre » de l'imprimante en mode dossier) |
 | Vérifier | Image entière, détail à 100 %, contrôles (coupée, floue, sombre), dimensions en cm |
-| Plusieurs scans | Leporellos et grands formats : parties en vignettes, refaire une partie, « c'était la dernière » |
+| Plusieurs scans | Leporellos et grands formats : parties en vignettes, refaire une partie, « c'était la dernière ». Juste après chaque scan, l'appli propose de le refaire s'il ne suit pas la partie précédente, s'il n'a pas assez de zone commune ou si la page n'était pas à plat |
 
 À la validation, l'œuvre reçoit son code interne, attribué une fois pour toutes : technique (lettre),
 série (3 lettres, absente sans série), année, numéro — ex. `A-VIV-24-017`. Le site garde ses propres
 numéros (`CRH-…`) et fait foi : on peut scanner plus que ce qui sera publié.
-L'œuvre détourée part dans les archives (PNG à fond transparent, et JPEG qualité 95 sur fond blanc, dpi inscrit), rangée pour être parcouru
+L'œuvre détourée part dans les archives (PNG à fond transparent, dpi inscrit ; un JPEG recadré seulement si le détourage est impossible), rangée pour être parcouru
 à la main (voir « Rangement des archives »), et trois tailles WebP partent dans `web/` pour l'appli. Rien n'est effacé : les scans refaits ou
 annulés vont dans `corbeille/`.
 
@@ -58,12 +58,13 @@ Le nom de l'artiste se règle par `STATION_ARTISTE`.
   retour à l'automatique.
 - Œuvres en plusieurs scans : les parties (qui se chevauchent de 3 à 5 cm, de gauche à droite ou de
   haut en bas) sont raccordées automatiquement. Un scan enregistré couché est remis droit. Un raccord douteux est signalé et les
-  parties sont alors posées côte à côte. L'image assemblée devient l'original ; chaque partie est
-  gardée dans le sous-dossier `Scans partiels/` de l'œuvre. L'assemblage se fait en pleine
-  définition, une page à la fois (moins de 700 Mo de mémoire). Le bord du papier est suivi sur chaque scan, et le
-  fond noir du scanner et les doigts deviennent transparents (PNG). Chaque page est ajustée à la précédente dans
-  toute la zone commune, puis la couture suit le chemin où les deux pages se ressemblent le plus. Au-delà de
-  65 000 px (limite du JPEG), le JPEG est réduit pour la consultation ; le PNG reste en pleine définition.
+  parties sont alors posées côte à côte. L'image assemblée devient l'original ; les
+  fichiers du scanner sont gardés intacts dans `Scans d'origine/`. L'assemblage se fait en pleine
+  définition, une page à la fois (moins de 700 Mo de mémoire). Seul le fond noir du scanner et les mains sont enlevés
+  (transparence) : le bord du papier est suivi sur chaque scan, et la couverture du carnet qui dépasse reste visible.
+- Un leporello est droit : chaque page est redressée d'après ses bords haut et bas (au bout, la feuille se soulève de la
+  vitre et l'image y rétrécit), puis calée sur la précédente par le dessin dans toute la zone commune, et par le bord
+  du papier là où il n'y a pas de dessin. La couture suit le chemin où les deux pages se ressemblent le plus.
 
 ### Trois façons de recevoir le scan (`STATION_SCANNER`)
 
@@ -85,9 +86,8 @@ Oeuvres/
   In comune/
     Recto n°1 - novembre 2023 (A-INC-23-001)/
       Recto n°1 - novembre 2023 (A-INC-23-001).png     œuvre détourée, fond transparent
-      Recto n°1 - novembre 2023 (A-INC-23-001).jpg     la même sur fond blanc
       Fiche.txt                                          fiche lisible
-      Scans partiels/   Versions web/   .fiche.json      (caché, pour les programmes)
+      Scans d'origine/  Versions web/   .fiche.json      (caché, pour les programmes)
     Sans titre - aquarelle - vers 2023 (A-INC-23-002)/
   Sans série/
 ```

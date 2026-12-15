@@ -17,7 +17,6 @@ POINTS_MIN = 30           # points de détail concordants pour qu'un appariement
 DY_MAX = 0.05             # décalage vertical maximal entre deux parties (fraction de la hauteur) :
                           # les pages sont posées alignées ; au-delà, c'est un faux raccord sur du blanc
 FOND = (250, 250, 248)
-JPEG_MAX = 65000         # plus grand côté possible d'un JPEG (65 535 px)
 
 
 @dataclass

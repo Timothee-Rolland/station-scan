@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import assemblage, config, db, detourage, fusion, imaging, metadonnees, rangement, scanner
+from . import assemblage, config, controle, db, detourage, fusion, imaging, metadonnees, rangement, scanner
 
 log = logging.getLogger("station")
 STATIC = Path(__file__).parent / "static"
@@ -128,17 +128,36 @@ def _nouveau_code(c, oeuvre: dict) -> str:
             return code
 
 
+def _alertes_scan(oid: int, pid: int, fichier: Path, dpi: int, cadrage: dict) -> dict:
+    """Œuvre en plusieurs parties : ce scan est-il à refaire tout de suite ? (voir controle.py)"""
+    with db.tx() as c:
+        o = c.execute("SELECT plusieurs_parties, sens FROM oeuvres WHERE id=?", (oid,)).fetchone()
+        if not o["plusieurs_parties"]:
+            return {}
+        avant = c.execute("""SELECT fichier, controles FROM parties WHERE oeuvre_id=? AND etat='pret' AND numero <
+                             (SELECT numero FROM parties WHERE id=?) ORDER BY numero DESC LIMIT 1""",
+                          (oid, pid)).fetchone()
+    precedent = (Path(avant["fichier"]), json.loads(avant["controles"]).get("_cadrage")) if avant else None
+    try:
+        return controle.apres_scan(fichier, dpi, o["sens"], precedent, cadrage)
+    except Exception:   # noqa: BLE001 — une alerte manquée ne doit jamais faire perdre un scan
+        log.exception("contrôle après scan")
+        return {}
+
+
 def _traiter_fichier(oid: int, pid: int, fichier: Path, dpi: int, cadrage: Optional[dict] = None) -> None:
     dossier = config.WORK_DIR / f"oeuvre-{oid}"
     dossier.mkdir(parents=True, exist_ok=True)
     try:
         a, cadrage_final, ap, de, en = imaging.preparer_verification(fichier, dossier, f"p{pid}", cadrage)
         auto = cadrage_final if cadrage is None else None
+        alertes = _alertes_scan(oid, pid, fichier, dpi, cadrage_final) if cadrage is None else None
         with db.tx() as c:
             if auto is None:
                 ancien = json.loads(c.execute("SELECT controles FROM parties WHERE id=?", (pid,)).fetchone()[0])
-                auto = ancien.get("_auto")
-            controles = dict(a.controles, _cadrage=cadrage_final, _auto=auto, _entier=str(en))
+                auto, alertes = ancien.get("_auto"), ancien.get("alertes")
+            controles = dict(a.controles, alertes=alertes or {}, _cadrage=cadrage_final, _auto=auto,
+                             _entier=str(en))
             c.execute("""UPDATE parties SET etat='pret', fichier=?, apercu=?, detail=?,
                          largeur_px=?, hauteur_px=?, dpi=?, controles=? WHERE id=?""",
                       (str(fichier), str(ap), str(de), a.largeur_px, a.hauteur_px, dpi,
@@ -355,6 +374,18 @@ def scanner_partie(oid: int, refaire: Optional[int] = None):
     return lire(oid)
 
 
+@app.post("/api/parties/{pid}/garder")
+def garder_partie(pid: int):
+    """« Garder ce scan » : l'alerte a été lue, elle ne revient plus."""
+    with db.tx() as c:
+        p = c.execute("SELECT oeuvre_id, controles FROM parties WHERE id=?", (pid,)).fetchone()
+        if not p:
+            raise HTTPException(404, "Partie introuvable")
+        c.execute("UPDATE parties SET controles=? WHERE id=?",
+                  (json.dumps(dict(json.loads(p["controles"]), alertes={})), pid))
+    return lire(p["oeuvre_id"])
+
+
 @app.post("/api/oeuvres/{oid}/fichier")
 def deposer_fichier(oid: int, fichier: UploadFile, refaire: Optional[int] = None):
     """Utilise un fichier existant (vrai scan, photo) à la place d'un scan."""
@@ -380,7 +411,7 @@ def _invalider_assemblage(oid: int) -> None:
         c.execute("UPDATE oeuvres SET assemblage=NULL WHERE id=?", (oid,))
 
 
-VERSION_ASSEMBLAGE = 6   # à changer quand le calcul des raccords change : on le refait à la validation
+VERSION_ASSEMBLAGE = 7   # à changer quand le calcul des raccords change : on le refait à la validation
 
 
 def _cadrage_choisi(p) -> tuple[dict, bool]:
@@ -583,9 +614,9 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         p = parties[0]
         cad, manuel = _cadrage_choisi(p)
         _etape(oid, "Détourage")
-        taille = fusion.detourer(Path(p["fichier"]), cad, manuel, detoure, original, p["dpi"])
+        taille = fusion.detourer(Path(p["fichier"]), cad, manuel, detoure, p["dpi"])
         if taille:
-            d = _finir_detoure(fiche, code, detoure, original, taille, p["dpi"], 1.0)
+            d = _finir_detoure(fiche, code, detoure, taille, p["dpi"])
         else:      # capot blanc, ou bord de la feuille pas sûr : cadrage rectangulaire
             img = imaging.recadrer(Path(p["fichier"]), cad)
             imaging.enregistrer(img, p["dpi"], original, config.WEB_DIR, code,
@@ -599,14 +630,12 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         dpi = parties[0]["dpi"]
 
         def partie_seule(i: int, brut: Path) -> None:
-            """Page détourée, seule, sur fond blanc."""
+            """Versions web d'une page seule, sur fond blanc."""
             p = parties[i]
             partie = f"partie {p['numero']} sur {len(parties)}"
             base = f"{code}-p{p['numero']}"
             meta = metadonnees.exif(d, p["dpi"], partie), metadonnees.xmp(d, p["dpi"], partie)
-            petit = fusion.ecrire_partie(brut, rangement.partie(arch, lib, p["numero"]), 1600)
-            metadonnees.reecrire_jpeg(rangement.partie(arch, lib, p["numero"]), meta[0].tobytes(), meta[1],
-                                      imaging._SRGB)
+            petit = fusion.reduire_partie(brut, 1600)
             imaging.versions_web(petit, config.WEB_DIR, base, (800, imaging.VIGNETTE_PX), *meta)
             _copier_web(arch, lib, base, (800,), p["numero"])
 
@@ -618,10 +647,10 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
             lambda texte: _etape(oid, texte), partie_seule)
         log.info("Œuvre %s, raccords : %s", oid, bilan)
         _etape(oid, "Assemblage en pleine définition")
-        taille, f = fusion.ecrire(tranches, boite, o_brut["sens"], detoure, original, dpi)
+        taille = fusion.ecrire(tranches, boite, o_brut["sens"], detoure, dpi)
         shutil.rmtree(tmp, ignore_errors=True)
         _etape(oid, "Versions web")
-        d = _finir_detoure(fiche, code, detoure, original, taille, dpi, f)
+        d = _finir_detoure(fiche, code, detoure, taille, dpi)
         fiche["raccords"] = bilan
     _copier_web(arch, lib, code, (2000, 800))
     if not fiche.get("validee_le"):
@@ -629,15 +658,12 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
     _ecrire_fiches(arch, fiche, d)
 
 
-def _finir_detoure(fiche: dict, code: str, detoure: Path, original: Path, taille, dpi: int, f: float) -> dict:
-    """Dimensions mesurées sur l'image détourée, métadonnées et versions web. `f` : réduction du JPEG."""
+def _finir_detoure(fiche: dict, code: str, detoure: Path, taille, dpi: int) -> dict:
+    """Dimensions mesurées sur l'image détourée, métadonnées et versions web."""
     fiche.update(largeur_cm=round(taille[0] / dpi * 2.54, 1), hauteur_cm=round(taille[1] / dpi * 2.54, 1))
     d = metadonnees.description(fiche)
     metadonnees.reecrire_png(detoure, metadonnees.exif(d, dpi).tobytes(), metadonnees.xmp(d, dpi),
                              imaging._SRGB, dpi)
-    dpi_jpeg = max(1, round(dpi * f))
-    metadonnees.reecrire_jpeg(original, metadonnees.exif(d, dpi_jpeg).tobytes(), metadonnees.xmp(d, dpi_jpeg),
-                              imaging._SRGB)
     imaging.versions_web(fusion.reduite(detoure, 4000), config.WEB_DIR, code,
                          exif=metadonnees.exif(d, dpi), xmp=metadonnees.xmp(d, dpi))
     return d
@@ -813,7 +839,7 @@ def corriger(oid: int, f: Correction):
             if arch.exists():
                 raise HTTPException(409, "Une autre œuvre porte déjà ce nom dans les archives")
             if ancien_arch.exists():
-                ancien_orig = rangement.trouver_original(ancien_arch)
+                ancien_orig = rangement.trouver_detoure(ancien_arch) or rangement.trouver_original(ancien_arch)
                 if ancien_orig:
                     rangement.renommer(ancien_arch, ancien_orig.stem, lib)
                 arch.parent.mkdir(parents=True, exist_ok=True)
@@ -827,12 +853,17 @@ def corriger(oid: int, f: Correction):
         o["dossier"] = dossier
     d = metadonnees.description(fiche)
     n = len([p for p in o["parties"] if p["etat"] == "pret"])
+    # le JPEG de l'œuvre n'existe que sans détourage (capot blanc) ou dans les anciennes archives
     fichiers = [(rangement.trouver_original(arch), None)]
     fichiers += [(chemin, num) for num, chemin in sorted(rangement.trouver_parties(arch).items())]
     detoure = rangement.trouver_detoure(arch)
     if detoure:
         dpi = _dpi(detoure)
-        metadonnees.reecrire_png(detoure, metadonnees.exif(d, dpi).tobytes(), metadonnees.xmp(d, dpi))
+        meta = metadonnees.exif(d, dpi), metadonnees.xmp(d, dpi)
+        metadonnees.reecrire_png(detoure, meta[0].tobytes(), meta[1])
+        imaging.versions_web(fusion.reduite(detoure, 4000), config.WEB_DIR, o["code"],
+                             (2000, 800, imaging.VIGNETTE_PX), *meta)
+        _copier_web(arch, lib, o["code"], (2000, 800))
     for jpg, num in fichiers:
         if not jpg or not jpg.exists():
             continue
@@ -840,9 +871,11 @@ def corriger(oid: int, f: Correction):
         dpi = _dpi(jpg)
         meta = metadonnees.exif(d, dpi, partie), metadonnees.xmp(d, dpi, partie)
         metadonnees.reecrire_jpeg(jpg, meta[0].tobytes(), meta[1])
+        if detoure and not num:
+            continue
         # versions web : refaites depuis l'original (elles en dérivent)
         base = f"{o['code']}-p{num}" if num else o["code"]
-        petit = fusion.reduite(detoure, 4000) if detoure and not num else imaging._ouvrir(jpg, cote_min=2000)
+        petit = imaging._ouvrir(jpg, cote_min=2000)
         imaging.versions_web(petit, config.WEB_DIR, base, (800, imaging.VIGNETTE_PX) if num
                              else (2000, 800, imaging.VIGNETTE_PX), *meta)
         del petit
@@ -868,10 +901,12 @@ def zone(pid: int, x0: float, y0: float, x1: float, y1: float, largeur: int = 12
     ctrl = json.loads(p["controles"])
     source = Path(p["fichier"]) if p["fichier"] else None
     cadrage = ctrl.get("_cadrage") or imaging.cadrage_vide()
-    if code:  # après validation : l'original recadré est dans les archives
+    if code:  # après validation : le scan d'origine est dans les archives (ou l'original déjà recadré)
         arch = _archive(o)
-        source = rangement.trouver_parties(arch).get(p["numero"]) or rangement.trouver_original(arch)
-        cadrage = imaging.cadrage_vide()
+        source = rangement.trouver_origine(arch, p["numero"])
+        if not source:
+            source = rangement.trouver_parties(arch).get(p["numero"]) or rangement.trouver_original(arch)
+            cadrage = imaging.cadrage_vide()
     if not source or not source.exists():
         raise HTTPException(404)
     if x1 <= x0 or y1 <= y0:

@@ -88,6 +88,12 @@ label input, label select { margin-top: 4px; color: var(--texte); }
 .roue { width: 46px; height: 46px; margin: 0 auto; border: 5px solid var(--accent-clair); border-top-color: var(--accent); border-radius: 50%; animation: tourne 1s linear infinite; }
 @keyframes tourne { to { transform: rotate(360deg); } }
 .erreur { background: #fbeae6; border-color: #efc3b8; }
+.a-refaire { background: #fbeae6; border: 3px solid var(--danger); }
+.a-refaire.legere { background: #fdf6e3; border: 2px solid #d9b44a; }
+.a-refaire h2 { margin: 0 0 8px; font-size: 25px; color: var(--danger); } .a-refaire.legere h2 { font-size: 21px; color: var(--texte); }
+.a-refaire p { font-size: 20px; margin: 0 0 10px; }
+.a-refaire img { max-height: 220px; width: 100%; object-fit: contain; background: #eeebe4; border-radius: 10px; margin: 0 0 12px; }
+.a-refaire .btn + .btn { margin-top: 10px; }
 
 .parties { display: flex; gap: 10px; overflow-x: auto; padding: 4px 0; -webkit-overflow-scrolling: touch; }
 .partie { flex: 0 0 110px; text-align: center; font-size: 15px; background: none; border: 0; padding: 0; color: var(--texte); }

@@ -36,6 +36,10 @@ TEINTE_MAX = 12       # correction de teinte maximale entre deux pages (niveaux 
 FONDU = 10            # largeur du fondu à la couture
 GRILLE = 8            # finesse de la grille où la correction est gardée
 MARGE_Y = 150         # place en haut et en bas pour les pages décalées
+COIN = 60             # px écartés près d'un coin ou d'un décrochement du bord
+MARCHE_CARNET = 14    # décrochement (px, sur 64 px) entre la couverture du carnet et la feuille
+DEBORD = 250          # px lus au-delà du cadre d'une page redressée
+REDRESSE_MAX = 150    # redressement maximal d'un bord
 MARGE_BOITE = 8       # px gardés autour du papier dans le cadre d'une page
 
 
@@ -170,6 +174,7 @@ class Page:
         return self.img.shape[1], self.img.shape[0]
 
     def cadrer(self, cadrage: dict) -> None:
+        self.cadrage = cadrage
         W0, H0 = self.taille_brute
         self.largeur, self.hauteur = imaging.taille_finale(W0, H0, cadrage)     # repère de l'image
         self.taille = ((self.hauteur, self.largeur) if self.sens == "bas"       # repère horizontal
@@ -180,6 +185,100 @@ class Page:
         ca, sa, cx, cy = np.cos(a), np.sin(a), self.largeur / 2, self.hauteur / 2
         R = np.array([[ca, sa, cx - ca * cx - sa * cy], [-sa, ca, cy + sa * cx - ca * cy], [0, 0, 1]])
         self.M = np.vstack([M, [0, 0, 1]]) @ R
+        self.droit = None
+
+    def bords(self) -> dict:
+        """Bords haut et bas de la bande dans le repère horizontal : {"haut": (X, Y), "bas": (X, Y)},
+        sans les coins ni les côtés non vus."""
+        if self.contour is None:
+            return {}
+        Mi = np.linalg.inv(self.M)
+        w, h = self.taille
+        res, fins = {}, []
+        for c in self.contour.visibles:
+            e = getattr(self.contour, c)
+            s = np.arange(0, len(e), 8, dtype=np.float64)
+            x, y = (s, e[::8].astype(np.float64)) if c in ("haut", "bas") else (e[::8].astype(np.float64), s)
+            u, v = (Mi @ np.stack([x + 0.5, y + 0.5, np.ones_like(x)]))[:2] - 0.5
+            X, Y = (v, u) if self.sens == "bas" else (u, v)
+            if np.ptp(X) > 0.5 * w:
+                o = np.argsort(X, kind="stable")
+                res["haut" if np.median(Y) < h / 2 else "bas"] = (X[o], Y[o])
+            else:
+                fins.append((X, Y))
+        a, z = 0.0, float(w)
+        for X, Y in fins:                             # un bout de la bande : s'arrêter avant les coins
+            m = X[(Y > 0.1 * h) & (Y < 0.9 * h)]
+            if len(m) and np.median(X) < w / 2:
+                a = max(a, float(m.max()) + COIN)
+            elif len(m):
+                z = min(z, float(m.min()) - COIN)
+        res = {c: (X[(X >= a) & (X <= z)], Y[(X >= a) & (X <= z)]) for c, (X, Y) in res.items()}
+        return {c: v for c, v in res.items() if len(v[0]) > 100}
+
+    def _feuille(self, bords: dict) -> tuple[float, float]:
+        """Partie de la bande où l'on voit la feuille elle-même : après le décrochement de la couverture
+        du carnet et des premiers feuillets, s'il y en a un."""
+        w = self.taille[0]
+        a, z = 0.0, float(w)
+        for X, Y in bords.values():
+            saut = np.abs(Y[8:] - Y[:-8])
+            for i in np.flatnonzero(saut > MARCHE_CARNET):
+                x = float(X[i + 4])
+                if 0.08 * w < x < 0.92 * w:
+                    a, z = (max(a, x + COIN), z) if x < 0.75 * w and self.debut else (a, z)
+        return a, z
+
+    def redresser(self, debut: bool = False) -> float:
+        """Un leporello est droit. Au scan, les bouts de page se soulèvent de la vitre (l'image y rétrécit)
+        et les volets pivotent un peu à chaque pli : les bords y ondulent de 10 à 60 px. La page est
+        tournée pour que ses bords soient horizontaux, puis chaque colonne est étirée en douceur pour les
+        rendre droits, le dessin avec eux. Rien n'est coupé. Renvoie le plus grand déplacement (px)."""
+        import cv2
+        self.droit, self.debut = None, debut
+        b = self.bords()
+        if len(b) < 2:
+            return 0.0
+        h = self.taille[1]
+        if np.median(b["haut"][1]) < -100 or np.median(b["bas"][1]) > h + 100:
+            return 0.0                                # cadre resserré à la main : il fait foi
+        if not debut:
+            pentes = []
+            for X, Y in b.values():
+                m = (X > 0.12 * self.taille[0]) & (X < 0.88 * self.taille[0])
+                pentes.append(np.polyfit(X[m], Y[m], 1)[0])
+            p = float(np.mean(pentes))
+            if abs(p) < 0.03:
+                self.angle += float(np.degrees(p)) * (1 if self.sens == "bas" else -1)
+                self.cadrer(self.cadrage)
+                b = self.bords()
+        a, z = self._feuille(b)
+        xs = np.arange(0, self.taille[0], 8, dtype=np.float64)
+        ecarts, cibles = [], []
+        for c in ("haut", "bas"):
+            X, Y = b[c]
+            m = (X >= a) & (X <= z)
+            if m.sum() < 100:
+                return 0.0
+            y = np.interp(xs, X[m], Y[m]).astype(np.float32)
+            y = cv2.GaussianBlur(cv2.medianBlur(y[None], 5), (0, 0), 4, borderType=cv2.BORDER_REPLICATE)[0]
+            dans = (xs >= a) & (xs <= z)
+            cible = float(np.median(y[dans]))
+            e = y - cible
+            if np.median(np.abs(e[dans])) > 40:       # pas une bande droite : on n'y touche pas
+                return 0.0
+            e *= np.where(xs < a, 0.5 + 0.5 * np.cos(np.pi * np.clip((a - xs) / AMORTI, 0, 1)), 1)
+            ecarts.append(np.clip(e, -REDRESSE_MAX, REDRESSE_MAX)); cibles.append(cible)
+        self.droit = (cibles[0], cibles[1], np.float32(ecarts))
+        return float(np.abs(ecarts).max())
+
+    def _redresse(self, X: np.ndarray, Y: np.ndarray) -> np.ndarray:
+        """Hauteur, dans la page telle que scannée, du point (X, Y) de la page redressée."""
+        yh, yb, e = self.droit
+        xs = np.arange(e.shape[1], dtype=np.float32) * 8
+        t = np.clip((Y - yh) / max(1.0, yb - yh), 0, 1)
+        eh, eb = (np.interp(X.ravel(), xs, v).reshape(X.shape).astype(np.float32) for v in e)
+        return Y + (1 - t) * eh + t * eb
 
     def lire(self, u: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Couleur (BVR) et opacité (0 à 255) aux points (u, v), en px dans le cadre de la page."""
@@ -187,7 +286,11 @@ class Page:
         M = self.M
         x = (M[0, 0] * (u + 0.5) + M[0, 1] * (v + 0.5) + M[0, 2] - 0.5).astype(np.float32)
         y = (M[1, 0] * (u + 0.5) + M[1, 1] * (v + 0.5) + M[1, 2] - 0.5).astype(np.float32)
-        dedans = (u >= -0.5) & (u <= self.largeur - 0.5) & (v >= -0.5) & (v <= self.hauteur - 0.5)
+        # page redressée : son contour suffit, le cadre droit couperait le papier qui ondule
+        mu, mv = (DEBORD, 0) if self.sens == "bas" else (0, DEBORD)
+        mu, mv = (mu, mv) if self.droit is not None else (0, 0)
+        dedans = ((u >= -0.5 - mu) & (u <= self.largeur - 0.5 + mu)
+                  & (v >= -0.5 - mv) & (v <= self.hauteur - 0.5 + mv))
         if self.contour is not None:
             a = self.contour.alpha(x, y) * dedans
             x, y = self.contour.rentrer(x, y)
@@ -244,6 +347,8 @@ class Page:
                 my = (gy + 0.5) / GRILLE - 0.5
                 d = cv2.remap(champ, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
                 X -= d[..., 0] * poids; Y -= d[..., 1] * poids
+            if self.droit is not None:
+                Y = self._redresse(X, Y)
             c, k = self.lire(*((Y, X) if self.sens == "bas" else (X, Y)))
             if poids is not None and teinte is not None:
                 g = cv2.remap(teinte, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
@@ -260,16 +365,22 @@ def lire_brut(fichier: Path):
     return pyvips.Image.rawload(str(fichier), w, h, 4).copy(interpretation="srgb")
 
 
-def ecrire_partie(brut: Path, jpeg: Path, cote: int):
-    """JPEG d'une page seule, sur fond blanc, et sa version réduite (Pillow)."""
-    jpeg.parent.mkdir(parents=True, exist_ok=True)
-    tmp = str(jpeg) + ".tmp.jpg"
-    lire_brut(brut).flatten(background=[255, 255, 255]).jpegsave(tmp, Q=95, subsample_mode="off")
-    Path(tmp).replace(jpeg)
+def reduire_partie(brut: Path, cote: int):
+    """Version réduite (Pillow) d'une page seule, sur fond blanc."""
     return _reduire(lire_brut(brut).flatten(background=[255, 255, 255]), cote)
 
 
 # ---------- mesure de l'écart entre deux pages ----------
+
+def _a_hauteur(avant: Page, page: Page, pos, p) -> tuple[float, float]:
+    """Place de `page` ajustée pour que ses bords, redressés, tombent en face de ceux de la page d'avant."""
+    if avant.droit is None or page.droit is None:
+        return p
+    (h0, b0, _), (h1, b1, _) = avant.droit, page.droit
+    if abs((b0 - h0) - (b1 - h1)) > 60:
+        return p
+    return p[0], pos[1] + (h0 + b0 - h1 - b1) / 2
+
 
 def _gris(px):
     import cv2
@@ -359,17 +470,23 @@ def ajuster(A, ka, page: Page, pos, a: int, z: int, haut: int) -> tuple[tuple, d
         d = np.array([0.0, np.mean([v for _, v in bords]) if bords else 0.0])
     pos = (pos[0] + float(d[0]), pos[1] + float(d[1]))
     bilan["decalage"] = [round(float(v), 1) for v in d]
-    # 2. champ de petites corrections, affiné en trois passes
+    # 2. champ de petites corrections, affiné en trois passes. Le départ vient de la recherche large : les
+    # zones très décalées (haut et bas des pages soulevées) seraient sinon hors de portée des passes fines
     champ = np.zeros(((H + GRILLE - 1) // GRILLE, (z - a + GRILLE - 1) // GRILLE, 2), np.float32)
+    if len(pts) >= 6:
+        pts[:, :4] *= 2
+        pts[:, 2:4] -= d.astype(np.float32)
+        champ = _champ(pts, (H, z - a))
     for _ in range(3):
         page.correction = (a, z, champ, None)
         B, kb = page.bande(a, z, pos, haut, H)
         pts = _blocs(ga, ka, _gris(B), kb, DEMI_BLOC, RECHERCHE, PAS)
-        if len(pts) < 40:           # presque que du papier blanc : le bord de la feuille aide à caler
-            mx = float(np.median(pts[:, 2])) if len(pts) >= 3 else 0.0
-            for y, dy in _bords_communs(ka, kb):
-                if abs(dy) <= 2 * RECHERCHE:
-                    pts = np.vstack([pts, np.float32([[(z - a) / 2, min(max(y, 0), H - 1), mx, dy, 0.5]])])
+        # loin de tout motif, le bord de la feuille cale la hauteur
+        mx = float(np.median(pts[:, 2])) if len(pts) >= 3 else 0.0
+        for y, dy in _bords_communs(ka, kb):
+            y = min(max(y, 0), H - 1)
+            if abs(dy) <= 2 * RECHERCHE and (np.abs(pts[:, 1] - y) < 400).sum() < 4:
+                pts = np.vstack([pts, np.float32([[x, y, mx, dy, 1] for x in np.linspace(0, z - a - 1, 6)])])
         if not len(pts):
             break
         bilan["blocs"] = len(pts)
@@ -519,6 +636,12 @@ def fusionner(fichiers, cadres, angles, jointures, sens: str, dossier: Path,
     for i in range(n):
         etape(f"Page {i + 1} sur {n}")
         page = Page(fichiers[i], cadres[i], angles[i], sens)
+        page.redresser(debut=i == 0)
+        if i:                                     # les bords redressés donnent déjà la hauteur
+            avant = pos[i]
+            pos[i] = _a_hauteur(precedente, page, pos[i - 1], pos[i])
+            for j in range(i + 1, n):
+                pos[j] = (pos[j][0], pos[j][1] + pos[i][1] - avant[1])
         g, d = page.limites()
         if bande is not None:
             x0, pa, ka, fin = bande
@@ -560,6 +683,8 @@ def fusionner(fichiers, cadres, angles, jointures, sens: str, dossier: Path,
             bande = (bout, *page.bande(bout, x1, pos[i], haut, H), fin)
             debut = bout
         brut = page.ecrire_brut(dossier / f"page-{i}") if sur_page else None
+        page.img = page.contour = page.correction = None      # ne garder que la hauteur de ses bords
+        precedente = page
         del page
         if brut:
             sur_page(i, brut)
@@ -572,9 +697,8 @@ def fusionner(fichiers, cadres, angles, jointures, sens: str, dossier: Path,
     return tr.fichiers, tuple(tr.boite), bilans
 
 
-def ecrire(tranches, boite, sens: str, png: Path, jpeg: Path, dpi: int) -> tuple[tuple[int, int], float]:
-    """Met les tranches bout à bout dans le PNG transparent (pleine définition), puis tire un JPEG sur
-    fond blanc, réduit si l'œuvre dépasse la limite du format. Renvoie (taille, facteur du JPEG)."""
+def ecrire(tranches, boite, sens: str, png: Path, dpi: int) -> tuple[int, int]:
+    """Met les tranches bout à bout dans le PNG transparent, en pleine définition. Renvoie sa taille."""
     import pyvips
     pyvips.cache_set_max_mem(32 * 1024 * 1024)
     pyvips.cache_set_max_files(len(tranches) + 20)
@@ -585,11 +709,11 @@ def ecrire(tranches, boite, sens: str, png: Path, jpeg: Path, dpi: int) -> tuple
     x0, y0, x1, y1 = boite if sens != "bas" else (boite[1], boite[0], boite[3], boite[2])
     toile = toile.crop(x0, y0, x1 - x0, y1 - y0)
     del ims
-    return ecrire_image(toile, png, jpeg, dpi)
+    return ecrire_image(toile, png, dpi)
 
 
-def detourer(fichier: Path, cadrage: dict, manuel: bool, png: Path, jpeg: Path, dpi: int):
-    """Œuvre en un seul scan : PNG détouré et JPEG sur fond blanc. None si le bord de la feuille n'est
+def detourer(fichier: Path, cadrage: dict, manuel: bool, png: Path, dpi: int):
+    """Œuvre en un seul scan : PNG détouré. None si le bord de la feuille n'est
     pas sûr (capot blanc…) : l'appelant garde le cadrage rectangulaire."""
     page = Page(fichier, cadrage)
     if page.contour is None:
@@ -600,7 +724,7 @@ def detourer(fichier: Path, cadrage: dict, manuel: bool, png: Path, jpeg: Path, 
     try:
         im = lire_brut(brut)
         x, y, w, h = im[3].find_trim(threshold=0.5, background=[0])
-        return ecrire_image(im.crop(x, y, w, h), png, jpeg, dpi)[0]
+        return ecrire_image(im.crop(x, y, w, h), png, dpi)
     finally:
         brut.unlink()
 
@@ -615,8 +739,8 @@ def _un_seul_fil(im):
     return im
 
 
-def ecrire_image(im, png: Path, jpeg: Path, dpi: int):
-    """PNG maître et JPEG de commodité, à partir d'une image libvips RVBA (tranches sans compression)."""
+def ecrire_image(im, png: Path, dpi: int) -> tuple[int, int]:
+    """PNG maître, à partir d'une image libvips RVBA (tranches sans compression)."""
     import pyvips
     res = dpi / 25.4
     im = _un_seul_fil(im.copy(interpretation="srgb", xres=res, yres=res))
@@ -624,17 +748,7 @@ def ecrire_image(im, png: Path, jpeg: Path, dpi: int):
     tmp = str(png) + ".tmp.png"
     im.pngsave(tmp, compression=6, filter="sub")
     Path(tmp).replace(png)
-    f = min(1.0, assemblage.JPEG_MAX / max(W, H))
-    # à partir des tranches, pas du PNG : sa relecture garde des centaines de lignes en mémoire ;
-    # fond posé avant de réduire : 4 fois moins de mémoire
-    plat = im.flatten(background=[255, 255, 255])
-    if f < 1:
-        plat = plat.resize(f)
-    plat = _un_seul_fil(plat.copy(xres=res * f, yres=res * f))
-    tmp = str(jpeg) + ".tmp.jpg"
-    plat.jpegsave(tmp, Q=95, subsample_mode="off")      # (optimize_coding ferait tout tenir en mémoire)
-    Path(tmp).replace(jpeg)
-    return (W, H), f
+    return W, H
 
 
 def _reduire(im, cote: int):

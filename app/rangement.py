@@ -4,12 +4,13 @@
       In comune/
         Recto n°1 - novembre 2023 (A-INC-23-001)/
           Recto n°1 - novembre 2023 (A-INC-23-001).png     ← l'original détouré, fond transparent
-          Recto n°1 - novembre 2023 (A-INC-23-001).jpg     ← le même sur fond blanc, plus léger
           Fiche.txt                                          ← lisible d'un double-clic
           Scans d'origine/…                                  ← fichiers du scanner, intacts
-          Scans partiels/…  - partie 2.jpg                   ← œuvres en plusieurs scans, recadrées
           Versions web/…  - 2000 px.webp
           .fiche.json                                        ← pour les programmes (caché)
+
+Sans détourage possible (capot blanc), l'original est un JPEG recadré au lieu du PNG. Les archives plus
+anciennes ont aussi un JPEG de l'œuvre et un dossier « Scans partiels » : ils restent lus et tenus à jour.
 
 Le nom commence par ce qu'un humain cherche (titre, ou technique si pas de titre, puis date) ;
 le code entre parenthèses distingue deux œuvres de même titre et renvoie à l'appli.
@@ -51,10 +52,6 @@ def original(arch: Path, lib: str) -> Path:
     return arch / f"{lib}.jpg"
 
 
-def partie(arch: Path, lib: str, n: int) -> Path:
-    return arch / PARTIES / f"{lib} - partie {n}.jpg"
-
-
 def web(arch: Path, lib: str, taille: int, n: int | None = None) -> Path:
     return arch / WEB / (f"{lib} - partie {n} - {taille} px.webp" if n else f"{lib} - {taille} px.webp")
 
@@ -65,12 +62,18 @@ def detoure(arch: Path, lib: str) -> Path:
 
 
 def trouver_original(arch: Path) -> Path | None:
-    """Le JPEG de l'œuvre (toujours présent)."""
+    """Le JPEG de l'œuvre : sans détourage, ou dans une ancienne archive."""
     return next(iter(sorted(arch.glob("*.jpg"))), None)
 
 
 def trouver_detoure(arch: Path) -> Path | None:
     return next(iter(sorted(arch.glob("*.png"))), None)
+
+
+def trouver_origine(arch: Path, n: int) -> Path | None:
+    """Scan d'origine de la partie `n` (sans numéro quand l'œuvre n'a qu'un scan)."""
+    tous = sorted((arch / ORIGINES).glob("* - scan d'origine*"))
+    return next((f for f in tous if f.stem.endswith(f" {n}")), None) or (tous[0] if len(tous) == 1 else None)
 
 
 def trouver_parties(arch: Path) -> dict[int, Path]:

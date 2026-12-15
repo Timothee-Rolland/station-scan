@@ -274,7 +274,11 @@
     }
 
     var act = $("actions-scan"); act.innerHTML = "";
+    var aRevoir = !enCours && !erreur && o.plusieurs_parties && dessinerAlerte(prets);
+    if (!aRevoir) $("scan-alerte").hidden = true;
+    $("scan-consignes").hidden = enCours || aRevoir === "grave";
     if (enCours) { surveiller(); return; }
+    if (aRevoir === "grave") return;         // d'abord décider pour ce scan, ensuite la suite
     var n = o.plusieurs_parties ? prets.length + 1 : 1;
     var libelle = o.plusieurs_parties ? "Scanner la partie " + n : "Scanner";
     if (erreur) libelle = "Réessayer le scan";
@@ -295,13 +299,49 @@
       act.appendChild(fin);
     }
   }
+  // Juste après un scan : ce qui gênerait la fusion, tant que la page est encore sous la main.
+  function dessinerAlerte(prets) {
+    var p = prets.slice().sort(function (a, b) { return b.id - a.id; })[0];
+    var al = p && p.controles.alertes, noms = al ? Object.keys(al) : [];
+    if (!noms.length) return false;
+    var grave = noms.some(function (k) { return al[k].grave; }), zone = $("scan-alerte");
+    zone.innerHTML = "<h2></h2>"; zone.className = "carte a-refaire" + (grave ? "" : " legere"); zone.hidden = false;
+    zone.querySelector("h2").textContent = grave ? "Partie " + p.numero + " : il vaut mieux refaire ce scan" : "Partie " + p.numero + " : une main est visible";
+    noms.sort(function (a, b) { return (al[b].grave ? 1 : 0) - (al[a].grave ? 1 : 0); }).forEach(function (k) {
+      var t = document.createElement("p"); t.textContent = al[k].texte; zone.appendChild(t);
+    });
+    if (!grave) {                            // une main au bord : presque tous les scans, on le dit sans arrêter
+      var l = document.createElement("button"); l.type = "button"; l.className = "btn"; l.textContent = "Refaire le scan";
+      l.onclick = function () { lancerScan(p.numero); }; zone.appendChild(l);
+      return "legere";
+    }
+    var im = document.createElement("img"); im.src = p.apercu; im.alt = "Le scan de la partie " + p.numero; zone.appendChild(im);
+    var conseil = document.createElement("p"); conseil.className = "discret";
+    conseil.textContent = "Posez la page bien à plat, sans main sur la vitre, avec 3 à 5 cm de la partie précédente.";
+    zone.appendChild(conseil);
+    function bouton(texte, principal, action) {
+      var b = document.createElement("button"); b.type = "button"; b.className = "btn" + (principal ? " principal geant" : "");
+      b.textContent = texte; b.onclick = action; zone.appendChild(b);
+    }
+    bouton("Refaire le scan", true, function () { lancerScan(p.numero); });
+    if (ref.depot_fichier) {
+      var choix = document.createElement("input"); choix.type = "file"; choix.hidden = true; choix.accept = "image/jpeg,image/png,image/tiff,.tif,.tiff";
+      choix.onchange = function () { if (choix.files[0]) envoyerFichier(choix.files[0], p.numero); }; zone.appendChild(choix);
+      bouton("Remplacer par un fichier", false, function () { choix.click(); });
+    }
+    bouton("Garder ce scan et continuer", false, function () {
+      api("POST", "/api/parties/" + p.id + "/garder").then(ouvrirOeuvre).catch(alerte);
+    });
+    zone.scrollIntoView({ block: "start" });
+    return "grave";
+  }
   function lancerScan(refaire) {
     var url = "/api/oeuvres/" + oeuvre.id + "/scanner" + (refaire ? "?refaire=" + refaire : "");
     api("POST", url).then(ouvrirOeuvre).catch(alerte);
   }
   function envoyerFichier(f, refaire) {
     var fd = new FormData(); fd.append("fichier", f);
-    $("scan-consignes").hidden = true; $("scan-en-cours").hidden = false; $("actions-scan").innerHTML = "";
+    $("scan-consignes").hidden = true; $("scan-alerte").hidden = true; $("scan-en-cours").hidden = false; $("actions-scan").innerHTML = "";
     $("scan-en-cours").querySelector("p").innerHTML = "Envoi du fichier…<br><span class='discret'>" + Math.round(f.size / 1e6) + " Mo</span>";
     var url = "/api/oeuvres/" + oeuvre.id + "/fichier" + (refaire ? "?refaire=" + refaire : "");
     fetch(url, { method: "POST", body: fd }).then(function (r) {
