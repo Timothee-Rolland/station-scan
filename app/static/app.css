@@ -203,3 +203,16 @@ input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer
 .fiche-lue dt { color: var(--discret); font-size: 15px; margin-top: 10px; }
 .fiche-lue dd { margin: 2px 0 0; font-weight: 600; }
 #ecran-oeuvre .code { text-align: left; margin-top: 16px; }
+
+/* dossiers */
+.fil { margin: 0 0 14px; line-height: 1.9; overflow-wrap: anywhere; }
+.fil button { font: inherit; color: inherit; background: none; border: 0; padding: 4px 2px; text-decoration: underline; cursor: pointer; text-align: left; }
+.liste-dossiers { list-style: none; margin: 12px 0 0; padding: 0; }
+.liste-dossiers li { border-bottom: 1px solid rgba(0,0,0,.1); }
+.liste-dossiers li > * { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 60px; padding: 8px 4px; box-sizing: border-box;
+  font: inherit; color: inherit; background: none; border: 0; text-align: left; text-decoration: none; cursor: pointer; }
+.liste-dossiers .icone { flex: 0 0 64px; height: 48px; display: flex; align-items: center; justify-content: center; font-size: 26px; }
+.liste-dossiers .icone img { max-width: 64px; max-height: 48px; object-fit: contain; }
+.liste-dossiers .nom { min-width: 0; overflow-wrap: anywhere; }
+.liste-dossiers .nom b { display: block; font-weight: 500; }
+.liste-dossiers small { opacity: .65; }

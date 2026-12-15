@@ -36,12 +36,12 @@
 
   // ---------- navigation ----------
   var correction = null;   // œuvre enregistrée dont on corrige la fiche
-  var TITRES = { catalogue: "Toutes les œuvres", oeuvre: "Œuvre", accueil: "Atelier", fiche: "Nouvelle œuvre", scan: "Scanner", verif: "Vérifier le scan", cadrage: "Ajuster le cadrage", fin: "C'est enregistré" };
+  var TITRES = { catalogue: "Toutes les œuvres", dossiers: "Dossiers", oeuvre: "Œuvre", accueil: "Atelier", fiche: "Nouvelle œuvre", scan: "Scanner", verif: "Vérifier le scan", cadrage: "Ajuster le cadrage", fin: "C'est enregistré" };
   function afficher(nom, sansHistorique) {
-    ["accueil","catalogue","oeuvre","fiche","scan","verif","cadrage","fin"].forEach(function (n) { $("ecran-" + n).hidden = n !== nom; });
+    ["accueil","catalogue","dossiers","oeuvre","fiche","scan","verif","cadrage","fin"].forEach(function (n) { $("ecran-" + n).hidden = n !== nom; });
     $("titre-ecran").textContent = nom === "fiche" && correction ? "Modifier l'œuvre" : TITRES[nom];
     if (!sansHistorique) historique.push(nom);
-    $("btn-retour").style.visibility = ["fiche", "scan", "catalogue", "oeuvre"].indexOf(nom) >= 0 ? "visible" : "hidden";
+    $("btn-retour").style.visibility = ["fiche", "scan", "catalogue", "dossiers", "oeuvre"].indexOf(nom) >= 0 ? "visible" : "hidden";
     window.scrollTo(0, 0);
     if (nom === "accueil") { historique = ["accueil"]; chargerAccueil(); }
   }
@@ -49,6 +49,9 @@
     var actuel = historique[historique.length - 1];
     if (actuel === "scan") { afficher("fiche"); return; }
     if (actuel === "fiche" && correction) { historique.pop(); afficher(historique.pop() || "accueil"); return; }
+    if (actuel === "dossiers" && dossier.chemin === depart && historique[historique.length - 2] === "oeuvre") { historique.pop(); historique.pop(); afficher("oeuvre"); return; }
+    if (actuel === "dossiers" && dossier.parent !== null) { ouvrirDossier(dossier.parent); return; }
+    if (actuel === "oeuvre" && historique[historique.length - 2] === "dossiers") { historique.pop(); historique.pop(); afficher("dossiers"); ouvrirDossier(dossier.chemin); return; }
     if (actuel === "oeuvre" && historique[historique.length - 2] === "catalogue") { historique.pop(); historique.pop(); afficher("catalogue"); return; }
     afficher("accueil");
   };
@@ -82,6 +85,7 @@
       correction = o; fiche = nouvelleFiche(o); fiche.titre = o.titre || "";
       $("mode-serie").hidden = true; dessinerFiche(); afficher("fiche");
     };
+    $("btn-voir-dossier").onclick = function () { depart = o.dossier || o.code; ouvrirDossier(depart); };
     // leporello : refaire l'assemblage avec le calcul actuel, depuis les scans d'origine
     var r = $("btn-refusion");
     r.hidden = !(o.nb_parties > 1);
@@ -111,6 +115,57 @@
       });
     };
   }
+  // ---------- dossiers ----------
+  var dossier = null, depart = null;   // dossier affiché ; dossier ouvert depuis une œuvre, d'où Retour y revient
+  function taille(o) {
+    var u = ["o", "Ko", "Mo", "Go"], i = 0;
+    while (o >= 1000 && i < 3) { o /= 1000; i++; }
+    return (i > 1 && o < 10 ? o.toFixed(1).replace(".", ",") : Math.round(o)) + " " + u[i];
+  }
+  function ouvrirDossier(chemin) {
+    api("GET", "/api/dossiers?chemin=" + encodeURIComponent(chemin)).then(function (d) {
+      dossier = d;
+      if ($("ecran-dossiers").hidden) afficher("dossiers"); else window.scrollTo(0, 0);
+      var fil = $("dossiers-fil"), ul = $("dossiers-liste"), cumul = "";
+      fil.innerHTML = ""; ul.innerHTML = "";
+      [""].concat(d.chemin ? d.chemin.split("/") : []).forEach(function (nom, i, tous) {
+        if (i) { fil.appendChild(document.createTextNode(" › ")); cumul += (cumul ? "/" : "") + nom; }
+        var ici = cumul, e = document.createElement(i === tous.length - 1 ? "b" : "button");
+        e.textContent = nom || "Toutes les séries";
+        if (i < tous.length - 1) e.onclick = function () { ouvrirDossier(ici); };
+        fil.appendChild(e);
+      });
+      d.dossiers.forEach(function (x) {
+        var b = ligne(ul, "button", x.nom, x.elements + " élément" + (x.elements > 1 ? "s" : ""), x.vignette, "📁");
+        b.onclick = function () { ouvrirDossier(x.chemin); };
+      });
+      d.fichiers.forEach(function (f) {
+        // les versions web s'ouvrent ici ; les fichiers en pleine définition, trop lourds pour l'écran, se téléchargent
+        var web = /\.webp$/i.test(f.nom), url = "/api/dossiers/fichier?chemin=" + encodeURIComponent(f.chemin);
+        var a = ligne(ul, web ? "button" : "a", f.nom, taille(f.taille) + (web ? " · ouvrir" : " · télécharger"), null, web ? "🖼" : "⬇︎");
+        if (web) a.onclick = function () { Visionneuse.ouvrir(url, null); };
+        else { a.href = url + "&telecharger=true"; a.setAttribute("download", f.nom); }
+      });
+      $("dossiers-vide").hidden = !!(d.dossiers.length + d.fichiers.length);
+      $("btn-dossier-oeuvre").hidden = !d.code;
+      $("btn-dossier-oeuvre").onclick = function () {
+        api("GET", "/api/catalogue?limite=300&q=" + encodeURIComponent(d.code)).then(function (l) {
+          var o = l.filter(function (x) { return x.code === d.code; })[0];
+          if (o) montrerOeuvre(o);
+        }).catch(alerte);
+      };
+    }).catch(alerte);
+  }
+  function ligne(ul, balise, nom, detail, vignette, icone) {
+    var li = document.createElement("li"), b = document.createElement(balise);
+    b.innerHTML = "<span class='icone'></span><span class='nom'><b></b><small></small></span>";
+    if (vignette) { var im = document.createElement("img"); im.alt = ""; im.loading = "lazy"; im.src = vignette; b.firstChild.appendChild(im); }
+    else b.firstChild.textContent = icone;
+    b.querySelector("b").textContent = nom; b.querySelector("small").textContent = detail;
+    li.appendChild(b); ul.appendChild(li); return b;
+  }
+  $("btn-dossiers").onclick = function () { depart = null; ouvrirDossier(""); };
+
   var minuteurRecherche = null;
   function chercher() {
     var q = $("champ-recherche").value;

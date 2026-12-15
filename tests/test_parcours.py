@@ -808,3 +808,34 @@ def test_couture_sans_encoche_quand_les_bords_sont_decales():
     assert (k[10:20] == 255).all() and (k[:10] == 0).all()
     assert (px[12:18, 60:] == 200).all()                  # la page de gauche, seule, telle quelle
     assert (px[40:, 70:] == 100).all() and (px[40:, :10] == 200).all()
+
+
+def test_vue_des_dossiers(client, tmp_path):
+    """Les archives se parcourent comme elles sont rangées, en lecture seule et sans en sortir."""
+    s = client.post("/api/series", json={"nom": "Marées"}).json()
+    o = client.post("/api/oeuvres", json={"format": "a3", "titre": "Vague", "serie_id": s["id"]}).json()
+    client.post(f"/api/oeuvres/{o['id']}/scanner"); attendre(client, o["id"])
+    v = valider(client, o["id"])
+    (tmp_path / "archives" / "Marées" / ".en-cours-x").mkdir()
+    lire = lambda chemin: client.get("/api/dossiers", params={"chemin": chemin})
+    racine = lire("").json()
+    assert [(d["nom"], d["elements"]) for d in racine["dossiers"]] == [("Marées", 1)] and racine["parent"] is None
+    serie = lire("Marées").json()
+    assert [d["code"] for d in serie["dossiers"]] == [v["code"]]                      # dossier de travail caché
+    assert client.get(serie["dossiers"][0]["vignette"]).status_code == 200
+    arch = serie["dossiers"][0]["chemin"]
+    ici = lire(arch).json()
+    assert ici["code"] == v["code"] and ici["parent"] == "Marées"
+    assert [d["nom"] for d in ici["dossiers"]] == ["Scans d'origine", "Versions web"]
+    assert "Fiche.txt" in [f["nom"] for f in ici["fichiers"]] and ".fiche.json" not in [f["nom"] for f in ici["fichiers"]]
+    f = ici["fichiers"][0]
+    r = client.get("/api/dossiers/fichier", params={"chemin": f["chemin"], "telecharger": True})
+    assert len(r.content) == f["taille"] and r.headers["content-disposition"].startswith("attachment")
+    for n in (1, 2, 10):
+        (tmp_path / "archives" / arch / "Versions web" / f"p - partie {n}.webp").write_text("x")
+    noms = [x["nom"] for x in lire(arch + "/Versions web").json()["fichiers"]]
+    assert [n for n in noms if n.startswith("p - ")] == [f"p - partie {n}.webp" for n in (1, 2, 10)]
+    for mauvais in ("..", "../work", "/etc", "Marées/.en-cours-x", "absent"):
+        assert lire(mauvais).status_code == 404, mauvais
+    for mauvais in ("../catalogue.sqlite", "/etc/passwd", arch + "/.fiche.json", arch):
+        assert client.get("/api/dossiers/fichier", params={"chemin": mauvais}).status_code == 404, mauvais

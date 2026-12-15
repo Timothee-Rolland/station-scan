@@ -5,6 +5,7 @@ Lancement en local : uvicorn app.main:app --reload
 from __future__ import annotations
 
 import json
+import re
 import logging
 import shutil
 import threading
@@ -951,6 +952,50 @@ def changer_cadrage(pid: int, cad: Optional[Cadrage] = None, auto: bool = False)
     _traiter_fichier(p["oeuvre_id"], pid, Path(p["fichier"]), p["dpi"] or config.SCAN_DPI, nouveau)
     _invalider_assemblage(p["oeuvre_id"])
     return lire(p["oeuvre_id"])
+
+
+def _dans_archives(chemin: str) -> Path:
+    """Chemin d'un élément visible des archives : ni sortie du dossier, ni fichier caché (travail en cours)."""
+    racine = config.ARCHIVE_DIR.resolve()
+    p = (racine / chemin).resolve()
+    if (p != racine and racine not in p.parents) or any(m.startswith(".") for m in p.relative_to(racine).parts):
+        raise HTTPException(404, "Dossier introuvable")
+    return p
+
+
+@app.get("/api/dossiers")
+def dossiers(chemin: str = ""):
+    """Les archives telles qu'elles sont rangées (série / œuvre / fichiers), en lecture seule."""
+    ici = _dans_archives(chemin)
+    if not ici.is_dir():
+        raise HTTPException(404, "Ce dossier n'existe plus : il a peut-être changé de nom")
+    racine = config.ARCHIVE_DIR.resolve()
+    relatif = lambda p: "" if p == racine else p.relative_to(racine).as_posix()
+    with db.tx() as c:
+        codes = {r["dossier"] or r["code"]: r["code"] for r in
+                 c.execute("SELECT code, dossier FROM oeuvres WHERE etat='validee'")}
+    naturel = lambda p: [int(m) if m.isdigit() else m.lower() for m in re.split(r"(\d+)", p.name)]   # 2 avant 10
+    visibles = sorted((p for p in ici.iterdir() if not p.name.startswith(".") and ".tmp" not in p.suffixes), key=naturel)
+    sous, fichiers = [], []
+    for p in visibles:
+        if p.is_dir():
+            code = codes.get(relatif(p))
+            sous.append({"nom": p.name, "chemin": relatif(p), "code": code,
+                         "elements": sum(not e.name.startswith(".") for e in p.iterdir()),
+                         "vignette": f"/media/web/{code}-{imaging.VIGNETTE_PX}.webp" if code else None})
+        elif p.is_file():
+            fichiers.append({"nom": p.name, "chemin": relatif(p), "taille": p.stat().st_size})
+    return {"chemin": relatif(ici), "parent": relatif(ici.parent) if ici != racine else None,
+            "code": codes.get(relatif(ici)), "dossiers": sous, "fichiers": fichiers}
+
+
+@app.get("/api/dossiers/fichier")
+def fichier_des_dossiers(chemin: str, telecharger: bool = False):
+    p = _dans_archives(chemin)
+    if not p.is_file():
+        raise HTTPException(404, "Ce fichier n'existe plus : il a peut-être changé de nom")
+    return FileResponse(p, filename=p.name, content_disposition_type="attachment" if telecharger else "inline",
+                        headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/media/{chemin:path}")
