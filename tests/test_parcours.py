@@ -622,3 +622,18 @@ def test_vert_olive_au_bord_d_une_couverture_garde():
     assert c is not None and c.couverture
     bas = c.bas[1900:2900]
     assert np.abs(bas - 1900).max() < 5, (bas.min(), bas.max())
+
+
+def test_couture_sans_encoche_quand_les_bords_sont_decales():
+    """Deux pages dont le bord haut diffère de 10 px : à droite de la couture, là où seule la page de
+    gauche a du papier, il est gardé (pas d'encoche transparente) avec sa couleur."""
+    import numpy as np
+    from app import fusion
+    h, w = 60, 80
+    A = np.full((h, w, 3), 200, np.uint8); B = np.full((h, w, 3), 100, np.uint8)
+    ka = np.zeros((h, w), np.uint8); ka[10:] = 255
+    kb = np.zeros((h, w), np.uint8); kb[20:] = 255
+    px, k = fusion._meler(A, ka, B, kb, np.full(h, 40, np.float32))
+    assert (k[10:20] == 255).all() and (k[:10] == 0).all()
+    assert (px[12:18, 60:] == 200).all()                  # la page de gauche, seule, telle quelle
+    assert (px[40:, 70:] == 100).all() and (px[40:, :10] == 200).all()

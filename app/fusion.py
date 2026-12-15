@@ -421,15 +421,17 @@ def couture(A, ka, B, kb) -> np.ndarray:
 
 
 def _meler(A, ka, B, kb, xs) -> tuple[np.ndarray, np.ndarray]:
-    """A à gauche de la couture, B à droite, fondu court ; la transparence est fondue pareil."""
+    """A à gauche de la couture, B à droite, fondu court ; le papier des deux pages est gardé."""
     w = ka.shape[1]
     t = np.clip((np.arange(w, dtype=np.float32)[None] - xs[:, None]) / FONDU + 0.5, 0, 1)
-    pa, pb = ka * (1 - t), kb * t
+    # une page seule là où l'autre n'a pas de papier (bords haut et bas un peu décalés) : prise telle
+    # quelle, sans encoche transparente au ras de la couture
+    pa, pb = ka * (0.999 * (1 - t) + 0.001), kb * (0.999 * t + 0.001)
     k = pa + pb
     px = np.empty_like(A)
     for c in range(3):                            # pondéré par l'opacité : pas de noir au bord du papier
         px[..., c] = np.rint((A[..., c] * pa + B[..., c] * pb) / np.maximum(k, 1e-3))
-    return px, np.rint(k).astype(np.uint8)
+    return px, np.maximum(ka, kb)
 
 
 def controler(A, ka, B, kb, xs) -> dict:
