@@ -175,7 +175,7 @@ def _grossier(petit: np.ndarray, cote: str, strict: bool, k: float, mains=None):
     """Bord approché (px de l'image réduite) : (courbe, part sûre, dépasse de la vitre ?, doigts).
     `mains` : doigts déjà repérés par le premier passage (le passage strict confond peinture et doigts)."""
     v = _vue(petit, cote)
-    h = v.shape[0] // 2
+    h = v.shape[0] * 7 // 10          # une petite feuille peut finir au-delà du milieu du scan
     e = max(1, round(IGNORE / k))
     r = _premier(_clair(v[e:h], strict), max(3, round(24 / k)))
     vus = ~np.isnan(r)
