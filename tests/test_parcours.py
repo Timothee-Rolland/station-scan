@@ -16,7 +16,7 @@ def client(tmp_path):
 
 
 def attendre(client, oid):
-    for _ in range(100):
+    for _ in range(1200):   # jusqu'à 2 min : l'analyse d'après scan est lente sur une petite machine
         o = client.get(f"/api/oeuvres/{oid}").json()
         if all(p["etat"] != "scan" for p in o["parties"]):
             return o
