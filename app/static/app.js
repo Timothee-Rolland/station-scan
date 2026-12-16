@@ -135,6 +135,12 @@
     $("btn-corriger").hidden = !!o.site_publiee;
     $("btn-voir-dossier").hidden = !o.dossier;
     $("btn-voir-dossier").onclick = function () { ouvrirDossier(o.dossier); };
+    $("btn-corbeille").onclick = function () {
+      confirmer("Mettre « " + (o.titre || o.code) + " » à la corbeille ? Elle disparaît du catalogue et des dossiers. " +
+                "Ses fichiers restent récupérables sur le Pi, et son code ne sera jamais redonné.", function () {
+        api("POST", "/api/oeuvres/" + o.id + "/corbeille").then(function () { afficher("catalogue"); chercher(); }).catch(alerte);
+      });
+    };
     // leporello : refaire l'assemblage avec le calcul actuel, depuis les scans d'origine
     var r = $("btn-refusion");
     r.hidden = !(o.nb_parties > 1) || !!o.site_publiee;

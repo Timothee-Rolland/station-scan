@@ -886,3 +886,20 @@ def test_rien_ne_bouge_pendant_l_enregistrement(client):
     finally:
         main._enregistrements.pop(o["id"], None)
     assert client.post(f"/api/oeuvres/{o['id']}/annuler").status_code == 200
+
+
+def test_oeuvre_a_la_corbeille(client, tmp_path):
+    """Œuvre en double : dossier et versions web à la corbeille, plus au catalogue, code jamais redonné."""
+    o = client.post("/api/oeuvres", json={"format": "a3", "titre": "Doublon", "annee": 2020}).json()
+    client.post(f"/api/oeuvres/{o['id']}/scanner"); attendre(client, o["id"])
+    v = valider(client, o["id"])
+    dossier = client.get(f"/api/catalogue/{o['id']}").json()["dossier"]
+    r = client.post(f"/api/oeuvres/{o['id']}/corbeille")
+    assert r.status_code == 200
+    assert client.get(f"/api/catalogue/{o['id']}").status_code == 404
+    assert not (tmp_path / "archives" / dossier).exists()
+    assert v["code"] not in [x["code"] for x in client.get("/api/catalogue").json()]
+    assert client.post(f"/api/oeuvres/{o['id']}/corbeille").status_code == 409
+    o2 = client.post("/api/oeuvres", json={"format": "a3", "titre": "Autre", "annee": 2020}).json()
+    client.post(f"/api/oeuvres/{o2['id']}/scanner"); attendre(client, o2["id"])
+    assert valider(client, o2["id"])["code"] != v["code"]

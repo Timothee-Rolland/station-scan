@@ -809,6 +809,32 @@ def _refaire_fusion(oid: int) -> None:
                   (fiche["largeur_cm"], fiche["hauteur_cm"], oid))
 
 
+@app.post("/api/oeuvres/{oid}/corbeille")
+def mettre_a_la_corbeille(oid: int):
+    """Œuvre enregistrée en double (ou ratée) : son dossier et ses versions web partent dans la corbeille
+    du Pi (récupérables à la main). Son code n'est jamais redonné à une autre œuvre."""
+    _pas_pendant_enregistrement(oid)
+    with _verrou_fiche:
+        if oid in _corrections:
+            raise HTTPException(409, "La fiche de cette œuvre est en train d'être modifiée, patiente un peu")
+        with db.tx() as c:
+            o = _oeuvre(c, oid)
+            if o["etat"] != "validee":
+                raise HTTPException(409, "Seule une œuvre enregistrée peut aller à la corbeille")
+            _verifier_pas_publiee(o)
+            dest = config.TRASH_DIR / f"oeuvre-{oid}-{o['code']}-{int(time.time())}"
+            dest.mkdir(parents=True)
+            arch = _archive(o)
+            if arch.exists():
+                shutil.move(str(arch), str(dest / arch.name))
+            (dest / "web").mkdir()
+            for v in config.WEB_DIR.glob(f"{o['code']}-*"):
+                shutil.move(str(v), str(dest / "web" / v.name))
+            c.execute("UPDATE oeuvres SET etat='corbeille' WHERE id=?", (oid,))
+            c.execute("INSERT OR IGNORE INTO codes_retires (code) VALUES (?)", (o["code"],))
+    return {"ok": True, "corbeille": dest.name}
+
+
 @app.post("/api/oeuvres/{oid}/annuler")
 def annuler(oid: int):
     _pas_pendant_enregistrement(oid)

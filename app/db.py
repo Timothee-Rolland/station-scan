@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS oeuvres (
     vers INTEGER NOT NULL DEFAULT 0,          -- date approximative (« vers 1998 »)
     techniques TEXT NOT NULL DEFAULT '[]',
     plusieurs_parties INTEGER NOT NULL DEFAULT 0,
-    etat TEXT NOT NULL DEFAULT 'attente',     -- attente | verification | validee | annulee
+    etat TEXT NOT NULL DEFAULT 'attente',     -- attente | verification | validee | annulee | corbeille
     largeur_cm REAL,
     hauteur_cm REAL,
     cree_le TEXT NOT NULL DEFAULT (datetime('now','localtime')),
