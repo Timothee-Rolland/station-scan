@@ -52,6 +52,7 @@ window.Visionneuse = (function () {
 
   function ouvrir(apercu, id) {
     partieId = id || null;
+    if (racine.hidden && !(history.state && history.state.visionneuse)) history.pushState({ visionneuse: true }, "", location.href);
     racine.hidden = false; hd.hidden = true; $("vis-charge").hidden = true;
     document.body.style.overflow = "hidden";
     img.onload = function () {
@@ -62,7 +63,18 @@ window.Visionneuse = (function () {
     };
     img.src = apercu;
   }
-  function fermer() { racine.hidden = true; demande++; document.body.style.overflow = ""; }
+  // « précédent » du navigateur (ou balayage sur iPhone) ferme la visionneuse sans changer d'écran
+  var retourInterne = false;
+  function cacher() { racine.hidden = true; demande++; document.body.style.overflow = ""; }
+  function fermer() {
+    if (racine.hidden) return;
+    cacher();
+    if (history.state && history.state.visionneuse) { retourInterne = true; history.back(); }
+  }
+  window.addEventListener("popstate", function (e) {   // enregistré avant celui de l'appli
+    if (retourInterne) { retourInterne = false; e.stopImmediatePropagation(); return; }
+    if (!racine.hidden) { cacher(); e.stopImmediatePropagation(); }
+  });
   $("vis-fermer").onclick = fermer;
   document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !racine.hidden) fermer(); });
 

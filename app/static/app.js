@@ -25,7 +25,7 @@
     return fetch(url, opts).then(function (r) {
       $("hors-ligne").hidden = true;
       if (!r.ok) return r.json().catch(function () { return {}; }).then(function (e) {
-        throw new Error(e.detail || "Erreur " + r.status);
+        throw new Error(typeof e.detail === "string" ? e.detail : "Erreur " + r.status);
       });
       return r.json();
     }, function (err) {
@@ -47,18 +47,23 @@
   function adresseDossier(chemin) {
     return "/dossiers" + (chemin ? "/" + chemin.split("/").map(encodeURIComponent).join("/") : "");
   }
+  var generation = 0;   // change quand on quitte un écran par le navigateur : réponses tardives ignorées
   function route() {
+    generation++; clearTimeout(minuteur);   // un scan suivi en fond ne doit pas ramener de force à son écran
     remplacerAdresse = true;
     var p = location.pathname.replace(/\/+$/, "");
     if (p === "/oeuvres") { afficher("catalogue"); chercher(); return; }
     if (p.indexOf("/oeuvres/") === 0) {
       var id = parseInt(p.slice(9), 10);
+      if (isNaN(id)) { afficher("catalogue"); chercher(); return; }
       api("GET", "/api/catalogue/" + id).then(function (o) { montrerOeuvre(o); })
         .catch(function (e) { remplacerAdresse = true; afficher("catalogue"); chercher(); alerte(e); });
       return;
     }
     if (p === "/dossiers" || p.indexOf("/dossiers/") === 0) {
-      ouvrirDossier(p.slice(10).split("/").map(function (m) { return decodeURIComponent(m); }).join("/"));
+      var ch = "";
+      try { ch = p.slice(10).split("/").map(function (m) { return decodeURIComponent(m); }).join("/"); } catch (e) { /* adresse abîmée : racine */ }
+      ouvrirDossier(ch);
       return;
     }
     afficher("accueil");   // accueil, et les écrans de saisie ou de scan (on y revient par « Reprendre »)
@@ -323,12 +328,16 @@
 
   $("btn-pret").onclick = function () {
     if (correction) {
-      var b = this; b.disabled = true; b.textContent = "Enregistrement…";
-      api("PUT", "/api/oeuvres/" + correction.id + "/fiche", { titre: fiche.titre, serie_id: fiche.serie_id,
+      var b = this, id = correction.id, g = generation; b.disabled = true; b.textContent = "Enregistrement…";
+      api("PUT", "/api/oeuvres/" + id + "/fiche", { titre: fiche.titre, serie_id: fiche.serie_id,
           annee: fiche.annee, mois: fiche.mois, vers: fiche.vers, techniques: fiche.techniques })
         // le code peut changer (code provisoire « XX » devenu définitif) : on le reprend de la réponse
-        .then(function () { return api("GET", "/api/catalogue/" + correction.id); })
-        .then(function (o) { correction = null; historique.pop(); historique.pop(); montrerOeuvre(o); })
+        .then(function () { return api("GET", "/api/catalogue/" + id); })
+        .then(function (o) {
+          if (g !== generation) return;            // parti entre-temps : c'est enregistré, on ne revient pas
+          correction = null; historique.pop(); historique.pop();
+          remplacerAdresse = true; montrerOeuvre(o);   // le code a pu changer : l'ancienne adresse est remplacée
+        })
         .catch(alerte).then(function () { b.disabled = false; dessinerFiche(); });
       return;
     }
@@ -461,14 +470,17 @@
   function surveiller() {
     clearTimeout(minuteur);
     minuteur = setTimeout(function () {
-      api("GET", "/api/oeuvres/" + oeuvre.id).then(ouvrirOeuvre).catch(surveiller);
+      var g = generation;
+      api("GET", "/api/oeuvres/" + oeuvre.id).then(function (o) { if (g === generation) ouvrirOeuvre(o); })
+        .catch(function () { if (g === generation) surveiller(); });
     }, 1500);
   }
   function verifierAssemblage(o) {
     afficher("verif");
     $("verif-calcul").hidden = false; $("verif-figure").hidden = true;
-    api("POST", "/api/oeuvres/" + o.id + "/assembler").then(function (o2) { oeuvre = o2; dessinerVerif(o2); })
-      .catch(function (e) { $("verif-calcul").hidden = true; alerte(e); dessinerScan(o, false, null); });
+    var g = generation;
+    api("POST", "/api/oeuvres/" + o.id + "/assembler").then(function (o2) { oeuvre = o2; if (g === generation) dessinerVerif(o2); })
+      .catch(function (e) { $("verif-calcul").hidden = true; if (g !== generation) return; alerte(e); dessinerScan(o, false, null); });
   }
   function ajouterControle(ul, ok, texte) {
     var li = document.createElement("li"); li.className = ok ? "ok" : "alerte"; li.textContent = texte; ul.appendChild(li);
