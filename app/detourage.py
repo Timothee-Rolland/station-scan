@@ -246,7 +246,10 @@ def _contraste(Z: np.ndarray, m: int) -> np.ndarray:
 # (la couverture sombre contre la main est moins contrastée que le papier blanc contre la couverture),
 # et le bord ne s'écarte guère de la droite qui relie les deux bords connus.
 MAIN_PREMIERE_LIGNE = 1.6    # poids d'une ligne nette déjà passée (0,6 avant : le papier gagnait)
-MAIN_PENTE_MARGE = 0.02      # écart permis au milieu de la main, par bloc de distance (0,05 avant)
+MAIN_PENTE_MARGE = 0.05      # écart permis au milieu de la main, par bloc de distance (moins : coupe les plis)
+MAIN_COUVERTURE = 0.4        # bonus d'une ligne peau teintée → matière sombre et neutre (couverture)
+MAIN_APRES_COUVERTURE = 0.8  # malus d'un bord pris au-delà d'une couverture déjà passée
+MAIN_CREUX = 41              # blocs : un creux plus court vers le dedans est comblé (la couverture continue)
 
 
 def _derriere_la_main(Z, D, e, y0, a: int, z: int, fond: float, k: float, b: int) -> tuple[np.ndarray, float]:
@@ -275,14 +278,27 @@ def _derriere_la_main(Z, D, e, y0, a: int, z: int, fond: float, k: float, b: int
     else:
         prevu, loin = y0[i] + DEHORS / k, np.full(z - a, 999)
     prevu = prevu - y0[i]
-    marge = np.minimum(60 / k, 6 / k + (MAIN_PENTE_MARGE if deux_bords else 0.05) * loin * b)
+    marge = np.minimum(60 / k, 6 / k + MAIN_PENTE_MARGE * loin * b)
     S = D[a:z]
+    vif = Z[a:z].max(-1)
+    teinte = vif - Z[a:z].min(-1)
+    m6 = max(1, round(6 / k))
+    y = np.arange(m6, P - m6)
+    ct, cv = (np.cumsum(np.pad(q, ((0, 0), (1, 0))), axis=1) for q in (teinte, vif))
+    t_dehors, t_dedans = (ct[:, y] - ct[:, y - m6]) / m6, (ct[:, y + m6] - ct[:, y]) / m6
+    v_dedans = (cv[:, y + m6] - cv[:, y]) / m6
+    couv = np.zeros_like(S)      # peau teintée au-dehors, matière sombre et neutre au-dedans
+    couv[:, y] = (np.clip((t_dehors - t_dedans - 1) / 4, 0, 1) * np.clip(S[:, y] / 0.1, 0, 1)
+                  * ((v_dedans > 22) & (v_dedans < 100) & (t_dedans < 12)))
+    S = S + MAIN_COUVERTURE * couv
     pas10 = max(1, round(10 / k))
     lignes = np.arange(P, dtype=np.float32)[None]
     hors = np.abs(lignes - prevu[:, None]) > marge[:, None]
     dehors = np.maximum.accumulate(np.where(hors, 0, S), axis=1)
     avant = np.pad(dehors, ((0, 0), (pas10, 0)))[:, :P]
     cout = -(S - (MAIN_PREMIERE_LIGNE if deux_bords else 0.6) * np.maximum(0, avant - 0.2)) + 0.004 * k * np.abs(lignes - prevu[:, None])
+    passee = np.maximum.accumulate(np.where(hors, 0, couv), axis=1)
+    cout += MAIN_APRES_COUVERTURE * np.pad(passee, ((0, 0), (pas10, 0)))[:, :P]
     cout[hors] = 9
     pas = max(1, round(3 / k))
     cumul, choix = cout[0].copy(), np.zeros((z - a, P), np.int16)
@@ -298,6 +314,12 @@ def _derriere_la_main(Z, D, e, y0, a: int, z: int, fond: float, k: float, b: int
         out[t] = y
         y = min(P - 1, max(0, y + int(choix[t, y])))
     net = float(S[np.arange(z - a), out.astype(int)].mean())
+    if z - a > 8:                # creux court vers le dedans : la couverture continue
+        import cv2
+        u = (out - prevu).astype(np.float32)
+        o = cv2.morphologyEx(np.pad(u, MAIN_CREUX, mode="edge")[None], cv2.MORPH_OPEN,
+                             np.ones((1, MAIN_CREUX), np.uint8))[0, MAIN_CREUX:-MAIN_CREUX]
+        out = np.where(u - o > 6 / k, o + prevu, out).astype(np.float32)
     # entre la main et le papier, une ombre noire : le bord est après elle
     G = Z[a:z].max(-1)
     ombre = G < fond + 10
