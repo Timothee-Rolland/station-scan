@@ -260,7 +260,7 @@
       if (!o) { chargerAccueil(); return; }
       fiche = nouvelleFiche(o); fiche.titre = o.titre || "";
       var e = o.enregistrement;
-      if (e && e.etat === "en_cours") { dessinerVerif(o); $("btn-valider").click(); return; }   // reprend l'avancement, ne relance rien
+      if (e && e.etat === "en_cours") { dessinerVerif(o); $("btn-valider").disabled = false; $("btn-valider").click(); return; }   // reprend l'avancement, ne relance rien
       ouvrirOeuvre(o);
     }).catch(alerte);
   };
@@ -594,11 +594,13 @@
   };
   // L'enregistrement tourne sur le Pi en tâche de fond (plusieurs minutes pour un long leporello) :
   // on suit son avancement ; recharger la page ou recliquer ne relance rien.
+  var suiviValider = 0;
   $("btn-valider").onclick = function () {
-    var b = this, id = oeuvre.id, g = generation;
+    var b = this, id = oeuvre.id, g = generation, n = ++suiviValider;
     b.disabled = true; b.textContent = "Enregistrement…";
-    function fini() { b.disabled = false; b.textContent = "Valider · œuvre suivante"; }
+    function fini() { if (n === suiviValider) { b.disabled = false; b.textContent = "Valider · œuvre suivante"; } }
     function suivre(o) {
+      if (n !== suiviValider) return;              // un suivi plus récent a pris le relais
       if (g !== generation) { fini(); return; }   // parti ailleurs : l'enregistrement continue sur le Pi, sans nous ramener ici
       if (o.etat === "validee") {
         oeuvre = o; fini();
