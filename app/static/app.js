@@ -47,7 +47,7 @@
   function adresseDossier(chemin) {
     return "/dossiers" + (chemin ? "/" + chemin.split("/").map(encodeURIComponent).join("/") : "");
   }
-  var generation = 0;   // change quand on quitte un écran par le navigateur : réponses tardives ignorées
+  var generation = 0;   // change à chaque changement d'écran (appli ou navigateur) : réponses tardives ignorées
   function route() {
     generation++; clearTimeout(minuteur);   // un scan suivi en fond ne doit pas ramener de force à son écran
     remplacerAdresse = true;
@@ -70,7 +70,11 @@
   }
   window.addEventListener("popstate", route);
 
+  // Réponse tardive d'un écran qu'on a quitté (retour, « précédent », autre œuvre) : ignorée.
+  function ici(fn) { var g = generation; return function (x) { if (g === generation) return fn(x); }; }
+
   function afficher(nom, sansHistorique) {
+    if ($("ecran-" + nom).hidden) generation++;   // on change vraiment d'écran
     ["accueil","catalogue","dossiers","oeuvre","fiche","scan","verif","cadrage","fin"].forEach(function (n) { $("ecran-" + n).hidden = n !== nom; });
     $("titre-ecran").textContent = nom === "fiche" && correction ? "Modifier l'œuvre" : TITRES[nom];
     if (!sansHistorique) historique.push(nom);
@@ -133,7 +137,9 @@
       confirmer("Refaire la fusion des " + o.nb_parties + " scans ? Cela prend plusieurs minutes. " +
                 "L'ancienne fusion est gardée dans le dossier de l'œuvre.", function () {
         r.disabled = true; r.textContent = "Fusion…";
+        var g = generation;
         function suivre(x) {
+          if (g !== generation) return;            // on a quitté l'œuvre : la fusion continue sur le Pi
           var e = x.enregistrement;
           if (e && e.etat === "erreur") { r.disabled = false; r.textContent = "↻ Refaire la fusion"; alerte(new Error(e.message)); return; }
           if (!e) {
@@ -345,7 +351,7 @@
                   mois: fiche.mois, vers: fiche.vers, techniques: fiche.techniques };
     var p = oeuvre && (oeuvre.etat === "attente" || oeuvre.etat === "verification")
       ? api("PUT", "/api/oeuvres/" + oeuvre.id, corps) : api("POST", "/api/oeuvres", corps);
-    p.then(ouvrirOeuvre).catch(alerte);
+    p.then(ici(ouvrirOeuvre)).catch(alerte);
   };
 
   // ---------- scan & vérification ----------
@@ -355,7 +361,7 @@
     return [o.titre || "Sans titre", o.serie ? "série « " + o.serie + " »" : "", noms.join(", "), date].filter(Boolean).join(" · ");
   }
   function ouvrirOeuvre(o) {
-    oeuvre = o;
+    oeuvre = o; correction = null;
     var enCours = o.parties.some(function (p) { return p.etat === "scan"; });
     var prets = o.parties.filter(function (p) { return p.etat === "pret"; });
     var erreur = o.parties.filter(function (p) { return p.etat === "erreur"; })[0];
@@ -446,26 +452,27 @@
       bouton("Remplacer par un fichier", false, function () { choix.click(); });
     }
     bouton("Garder ce scan et continuer", false, function () {
-      api("POST", "/api/parties/" + p.id + "/garder").then(ouvrirOeuvre).catch(alerte);
+      api("POST", "/api/parties/" + p.id + "/garder").then(ici(ouvrirOeuvre)).catch(alerte);
     });
     zone.scrollIntoView({ block: "start" });
     return "grave";
   }
   function lancerScan(refaire) {
     var url = "/api/oeuvres/" + oeuvre.id + "/scanner" + (refaire ? "?refaire=" + refaire : "");
-    api("POST", url).then(ouvrirOeuvre).catch(alerte);
+    api("POST", url).then(ici(ouvrirOeuvre)).catch(alerte);
   }
   function envoyerFichier(f, refaire) {
     var fd = new FormData(); fd.append("fichier", f);
     $("scan-consignes").hidden = true; $("scan-alerte").hidden = true; $("scan-en-cours").hidden = false; $("actions-scan").innerHTML = "";
     $("scan-en-cours").querySelector("p").innerHTML = "Envoi du fichier…<br><span class='discret'>" + Math.round(f.size / 1e6) + " Mo</span>";
     var url = "/api/oeuvres/" + oeuvre.id + "/fichier" + (refaire ? "?refaire=" + refaire : "");
+    var g = generation;
     fetch(url, { method: "POST", body: fd }).then(function (r) {
       return r.json().then(function (j) { if (!r.ok) throw new Error(j.detail || "Erreur"); return j; });
     }).then(function (o) {
       $("scan-en-cours").querySelector("p").innerHTML = "Scan en cours…<br><span class='discret'>Ne bougez pas l'œuvre.</span>";
-      ouvrirOeuvre(o);
-    }).catch(function (e) { alerte(e); ouvrirOeuvre(oeuvre); });
+      if (g === generation) ouvrirOeuvre(o);
+    }).catch(function (e) { if (g !== generation) return; alerte(e); ouvrirOeuvre(oeuvre); });
   }
   function surveiller() {
     clearTimeout(minuteur);
@@ -555,13 +562,13 @@
     Cadrage.ouvrir(p, function (cad, auto) {
       var b = $("cad-ok"); b.disabled = true; b.textContent = "Application…";
       var url = "/api/parties/" + p.id + "/cadrage" + (auto ? "?auto=true" : "");
-      api("PUT", url, auto ? undefined : cad).then(function (o) {
+      api("PUT", url, auto ? undefined : cad).then(ici(function (o) {
         historique.pop(); dessinerVerif(o);
-      }).catch(alerte).then(function () { b.disabled = false; b.textContent = "Appliquer"; });
+      })).catch(alerte).then(function () { b.disabled = false; b.textContent = "Appliquer"; });
     }, function () { historique.pop(); dessinerVerif(oeuvre); });
   }
   function changerSens(sens) {
-    api("PUT", "/api/oeuvres/" + oeuvre.id + "/sens", { sens: sens }).then(function (o) { dessinerScan(o, false, null); }).catch(alerte);
+    api("PUT", "/api/oeuvres/" + oeuvre.id + "/sens", { sens: sens }).then(ici(function (o) { dessinerScan(o, false, null); })).catch(alerte);
   }
   $("sens-droite").onclick = function () { changerSens("droite"); };
   $("sens-bas").onclick = function () { changerSens("bas"); };
@@ -577,10 +584,11 @@
   // L'enregistrement tourne sur le Pi en tâche de fond (plusieurs minutes pour un long leporello) :
   // on suit son avancement ; recharger la page ou recliquer ne relance rien.
   $("btn-valider").onclick = function () {
-    var b = this, id = oeuvre.id;
+    var b = this, id = oeuvre.id, g = generation;
     b.disabled = true; b.textContent = "Enregistrement…";
     function fini() { b.disabled = false; b.textContent = "Valider · œuvre suivante"; }
     function suivre(o) {
+      if (g !== generation) { fini(); return; }   // parti ailleurs : l'enregistrement continue sur le Pi, sans nous ramener ici
       if (o.etat === "validee") {
         oeuvre = o; fini();
         $("fin-code").textContent = o.code;
@@ -604,7 +612,7 @@
   $("btn-suivante").onclick = function () {
     var garde = oeuvre.serie_id ? oeuvre : {};   // mode série : on garde les choix
     fiche = nouvelleFiche(garde);
-    oeuvre = null;
+    oeuvre = null; correction = null;
     $("mode-serie").hidden = !garde.serie_id;
     dessinerFiche(); afficher("fiche");
   };
