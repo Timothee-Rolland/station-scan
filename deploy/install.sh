@@ -99,8 +99,11 @@ hostnamectl set-hostname atelier
 install -m 755 "$DEPOT/deploy/sauvegarde.sh" /usr/local/bin/sauvegarde-atelier
 install -m 755 "$DEPOT/deploy/envoi-drive.sh" /usr/local/bin/envoi-drive-atelier
 install -m 755 "$DEPOT/deploy/battement.sh" /usr/local/bin/battement-atelier
+install -m 755 "$DEPOT/deploy/sauvegarde-site.py" /usr/local/bin/sauvegarde-site
+install -d -m 700 /srv/sauvegarde-site
 [ -f /etc/sauvegarde-atelier.env ] || install -m 640 -g atelier "$DEPOT/deploy/sauvegarde-atelier.env" /etc/sauvegarde-atelier.env
 cat > /etc/cron.d/atelier <<CRON
+0 2 * * * root set -a; . /etc/sauvegarde-atelier.env; set +a; /usr/local/bin/sauvegarde-site >> /var/log/sauvegarde-site.log 2>&1
 30 2 * * * root /usr/local/bin/sauvegarde-atelier >> /var/log/sauvegarde-atelier.log 2>&1
 */10 * * * * atelier /usr/local/bin/envoi-drive-atelier >> /tmp/envoi-drive.log 2>&1
 */5 * * * * atelier /usr/local/bin/battement-atelier

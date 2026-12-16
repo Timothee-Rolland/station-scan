@@ -45,6 +45,7 @@ def description(o: dict) -> dict:
         "code": o["code"], "titre": titre, "serie": o.get("serie") or "",
         "techniques": o.get("techniques_noms") or [], "date": date_texte(o), "date_iso": date_iso(o),
         "dimensions": morceaux[-1] if o.get("largeur_cm") else "",
+        "lieu": o.get("lieu") or "",
         "legende": f"{config.ARTISTE} — " + " · ".join(morceaux) + f" — réf. {o['code']}",
         "artiste": config.ARTISTE, "numerisee_le": str(o.get("validee_le") or ""),
         "droits": f"© {config.ARTISTE}, tous droits réservés",

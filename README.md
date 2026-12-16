@@ -103,6 +103,23 @@ ne change pas (voir `app/rangement.py`).
 Toutes les 10 minutes, `envoi-drive.sh` copie les archives vers le Drive commun (rien n'est jamais
 effacé côté Drive ; un dossier renommé par une correction y est déplacé de la même façon) ; la mise en ligne sur le site se fait ensuite à la main.
 
+## Relier au site (atelier de cecilerollandhaas.com)
+
+L'atelier du site voit les œuvres enregistrées ici (écran « Sur le Pi »), crée leur fiche d'un clic et
+garde séries, techniques et lieux communs avec la station. Code : `app/site.py` (porte `/site/…`).
+
+- Le site joint le Pi par un **Cloudflare Tunnel** déclaré en service privé (**Workers VPC**) : le Pi
+  n'a pas d'adresse sur internet, seul le Worker du site peut l'appeler. Le tunnel et le service
+  (hôte `localhost`, port 80) se créent dans le compte Cloudflare du site ; sur le Pi :
+  `sudo apt install cloudflared` (dépôt de Cloudflare) puis `sudo cloudflared service install <jeton du tunnel>`.
+- Chaque appel porte une clé partagée : `STATION_CLE_SITE` dans `/etc/station-scan.env`, même valeur
+  que le secret `PI_CLE` du Worker. Sans clé, la porte est fermée.
+- Une œuvre **publiée sur le site** est verrouillée ici : sa fiche se modifie dans l'atelier du site et
+  revient sur le Pi (dossier, noms de fichiers, Fiche.txt et métadonnées suivent ; le code ne change pas).
+- **Sauvegarde du site** : `sauvegarde-site.py` (2 h chaque nuit) copie la base et les fichiers du site
+  dans `/srv/sauvegarde-site`, hors des partages, puis `sauvegarde.sh` l'emporte avec le reste.
+  Réglages `SITE_URL` et `CLE_SAUVEGARDE` (secret du même nom sur le site) dans `/etc/sauvegarde-atelier.env`.
+
 ## Alertes
 
 `battement.sh` envoie un signal de vie à healthchecks.io toutes les 5 minutes (et un échec si

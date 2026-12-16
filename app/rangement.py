@@ -121,6 +121,8 @@ def fiche_texte(d: dict, f: dict) -> str:
         f"Dimensions : {d['dimensions'] or '—'}",
         f"Référence : {d['code']}",
     ]
+    if d.get("lieu"):
+        lignes.insert(5, f"Lieu : {d['lieu']}")
     if f.get("validee_le"):
         lignes.append(f"Numérisée le : {str(f['validee_le'])[:10]}")
     lignes += ["", d["droits"], ""]

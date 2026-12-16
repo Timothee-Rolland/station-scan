@@ -15,6 +15,7 @@ ok=1
 
 sqlite3 "$DATA/catalogue.sqlite" ".backup '$DATA/catalogue-sauvegarde.sqlite'" || ok=0
 CIBLES=("$DATA/archives" "$DATA/web" "$DATA/catalogue-sauvegarde.sqlite")
+[ -d /srv/sauvegarde-site/bases ] && CIBLES+=("/srv/sauvegarde-site")   # sauvegarde du site (sauvegarde-site.py)
 
 if [ -n "${DISQUE_USB:-}" ] && mountpoint -q "$DISQUE_USB"; then
   restic -r "$DISQUE_USB/restic" snapshots >/dev/null 2>&1 || restic -r "$DISQUE_USB/restic" init

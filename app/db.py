@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS parties (
     cree_le TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE TABLE IF NOT EXISTS reglages (cle TEXT PRIMARY KEY, valeur TEXT);
+CREATE TABLE IF NOT EXISTS lieux (
+    id INTEGER PRIMARY KEY,
+    nom TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
 CREATE TABLE IF NOT EXISTS codes_retires (code TEXT PRIMARY KEY);  -- codes provisoires remplacés : jamais redonnés
 """
 
@@ -119,6 +123,14 @@ def init() -> None:
             c.execute("ALTER TABLE oeuvres ADD COLUMN assemblage TEXT")
         if "dossier" not in cols:   # chemin du dossier de l'œuvre dans les archives (Série/Code titre)
             c.execute("ALTER TABLE oeuvres ADD COLUMN dossier TEXT")
+        if "lieu" not in cols:       # lieu de réalisation, partagé avec le site
+            c.execute("ALTER TABLE oeuvres ADD COLUMN lieu TEXT")
+        if "site_id" not in cols:    # numéro de l'œuvre sur le site (CRH-000123), une fois importée
+            c.execute("ALTER TABLE oeuvres ADD COLUMN site_id TEXT")
+        if "site_publiee" not in cols:   # publiée sur le site : la fiche ne se modifie plus que là-bas
+            c.execute("ALTER TABLE oeuvres ADD COLUMN site_publiee INTEGER NOT NULL DEFAULT 0")
+        if "modifiee_le" not in cols:    # dernière correction de la fiche (relève du site)
+            c.execute("ALTER TABLE oeuvres ADD COLUMN modifiee_le TEXT")
         if c.execute("SELECT COUNT(*) FROM techniques").fetchone()[0] == 0:
             c.executemany(
                 "INSERT INTO techniques (nom, lettre, ordre) VALUES (?, ?, ?)",
