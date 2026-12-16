@@ -452,7 +452,7 @@ def _invalider_assemblage(oid: int) -> None:
         c.execute("UPDATE oeuvres SET assemblage=NULL WHERE id=?", (oid,))
 
 
-VERSION_ASSEMBLAGE = 7   # à changer quand le calcul des raccords change : on le refait à la validation
+VERSION_ASSEMBLAGE = 8   # à changer quand le calcul des raccords change : on le refait à la validation
 
 
 def _cadrage_choisi(p) -> tuple[dict, bool]:

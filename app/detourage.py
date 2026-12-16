@@ -241,6 +241,14 @@ def _contraste(Z: np.ndarray, m: int) -> np.ndarray:
     return np.minimum(D, 50) / 50 + D / 800          # la 2e part départage : le sommet, pas le plateau
 
 
+# Devant une main, quand le bord est connu des deux côtés (couverture du carnet de part et d'autre) :
+# la première ligne nette venue du dehors l'emporte sur une ligne plus franche plus loin dedans
+# (la couverture sombre contre la main est moins contrastée que le papier blanc contre la couverture),
+# et le bord ne s'écarte guère de la droite qui relie les deux bords connus.
+MAIN_PREMIERE_LIGNE = 1.6    # poids d'une ligne nette déjà passée (0,6 avant : le papier gagnait)
+MAIN_PENTE_MARGE = 0.02      # écart permis au milieu de la main, par bloc de distance (0,05 avant)
+
+
 def _derriere_la_main(Z, D, e, y0, a: int, z: int, fond: float, k: float, b: int) -> tuple[np.ndarray, float]:
     """Bord du papier devant une main, blocs [a, z) : une main est lisse, le papier posé dessus fait une
     ligne nette. Le chemin suit la première ligne nette venue du dehors, d'un bord connu à l'autre.
@@ -255,7 +263,8 @@ def _derriere_la_main(Z, D, e, y0, a: int, z: int, fond: float, k: float, b: int
         pres = q[:8] if q[0] >= z else q[-8:]
         return np.median(Y[pres]) + c[0] * (i - np.median(pres))
     loin_g, loin_d = i - a + 1, z - i
-    if len(g) >= 4 and len(d) >= 4:
+    deux_bords = len(g) >= 4 and len(d) >= 4
+    if deux_bords:
         ya, yb = float(np.median(Y[g[-6:]])), float(np.median(Y[d[:6]]))
         prevu = ya + (yb - ya) * loin_g / (z - a + 1)
         loin = np.minimum(loin_g, loin_d)
@@ -266,14 +275,14 @@ def _derriere_la_main(Z, D, e, y0, a: int, z: int, fond: float, k: float, b: int
     else:
         prevu, loin = y0[i] + DEHORS / k, np.full(z - a, 999)
     prevu = prevu - y0[i]
-    marge = np.minimum(60 / k, 6 / k + 0.05 * loin * b)
+    marge = np.minimum(60 / k, 6 / k + (MAIN_PENTE_MARGE if deux_bords else 0.05) * loin * b)
     S = D[a:z]
     pas10 = max(1, round(10 / k))
     lignes = np.arange(P, dtype=np.float32)[None]
     hors = np.abs(lignes - prevu[:, None]) > marge[:, None]
     dehors = np.maximum.accumulate(np.where(hors, 0, S), axis=1)
     avant = np.pad(dehors, ((0, 0), (pas10, 0)))[:, :P]
-    cout = -(S - 0.6 * np.maximum(0, avant - 0.2)) + 0.004 * k * np.abs(lignes - prevu[:, None])
+    cout = -(S - (MAIN_PREMIERE_LIGNE if deux_bords else 0.6) * np.maximum(0, avant - 0.2)) + 0.004 * k * np.abs(lignes - prevu[:, None])
     cout[hors] = 9
     pas = max(1, round(3 / k))
     cumul, choix = cout[0].copy(), np.zeros((z - a, P), np.int16)
