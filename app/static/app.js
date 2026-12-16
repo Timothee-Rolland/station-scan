@@ -15,7 +15,7 @@
     base = base || {};
     return { titre: "", serie_id: base.serie_id || null, format: base.format || null,
              annee: base.annee || null, mois: base.mois || null, vers: !!base.vers,
-             techniques: (base.techniques || []).slice() };
+             techniques: (base.techniques || []).slice(), lieu: base.lieu || "" };
   }
 
   // ---------- réseau ----------
@@ -116,6 +116,7 @@
     var date = o.annee ? ((o.vers ? "vers " : "") + (o.mois ? MOIS[o.mois - 1] + " " : "") + o.annee) : "—";
     var lignes = [["Titre", o.titre || "Sans titre"], ["Série", o.serie || "—"],
                   ["Techniques", (o.techniques_noms || []).join(", ") || "—"], ["Date de réalisation", date],
+                  ["Lieu", o.lieu || "—"],
                   ["Dimensions", o.largeur_cm ? (o.largeur_cm.toFixed(1) + " × " + o.hauteur_cm.toFixed(1) + " cm").replace(/\./g, ",") : "—"],
                   ["Enregistrée le", (o.validee_le || "").slice(0, 10).split("-").reverse().join("/")]];
     var dl = $("oeuvre-fiche"); dl.innerHTML = "";
@@ -127,11 +128,16 @@
       correction = o; fiche = nouvelleFiche(o); fiche.titre = o.titre || "";
       $("mode-serie").hidden = true; dessinerFiche(); afficher("fiche");
     };
+    // publiée sur le site : sa fiche se modifie là-bas, et revient ici toute seule
+    $("oeuvre-site").hidden = !o.site_publiee;
+    $("oeuvre-site").textContent = "Publiée sur le site" + (o.site_id ? " (" + o.site_id + ")" : "") +
+      " : son nom et sa fiche se modifient dans l'atelier du site.";
+    $("btn-corriger").hidden = !!o.site_publiee;
     $("btn-voir-dossier").hidden = !o.dossier;
     $("btn-voir-dossier").onclick = function () { ouvrirDossier(o.dossier); };
     // leporello : refaire l'assemblage avec le calcul actuel, depuis les scans d'origine
     var r = $("btn-refusion");
-    r.hidden = !(o.nb_parties > 1);
+    r.hidden = !(o.nb_parties > 1) || !!o.site_publiee;
     r.disabled = false; r.textContent = "↻ Refaire la fusion";
     r.onclick = function () {
       confirmer("Refaire la fusion des " + o.nb_parties + " scans ? Cela prend plusieurs minutes. " +
@@ -292,6 +298,9 @@
       f.appendChild(puce(x.nom, fiche.format === x.id, function () { fiche.format = x.id; dessinerFiche(); }, x.aide));
     });
     $("champ-titre").value = fiche.titre || "";
+    $("champ-lieu").value = fiche.lieu || "";
+    var dl = $("liste-lieux"); dl.innerHTML = "";
+    (ref.lieux || []).forEach(function (n) { var o = document.createElement("option"); o.value = n; dl.appendChild(o); });
     $("champ-annee").value = fiche.annee || "";
     $("champ-mois").value = fiche.mois || "";
     $("btn-vers").setAttribute("aria-pressed", fiche.vers ? "true" : "false");
@@ -308,6 +317,11 @@
     dessinerFiche();
   }
   $("champ-titre").oninput = function () { fiche.titre = this.value; };
+  $("champ-lieu").oninput = function () { fiche.lieu = this.value; };
+  function retenirLieu() {   // un lieu nouveau rejoint la liste proposée
+    var l = (fiche.lieu || "").trim();
+    if (l && ref.lieux && !ref.lieux.some(function (x) { return x.toLowerCase() === l.toLowerCase(); })) ref.lieux.push(l);
+  }
   $("champ-annee").oninput = function () { var v = parseInt(this.value, 10); fiche.annee = v >= 1940 && v <= 2100 ? v : null; };
   $("champ-mois").onchange = function () { fiche.mois = this.value ? parseInt(this.value, 10) : null; };
   $("btn-vers").onclick = function () { fiche.vers = !fiche.vers; dessinerFiche(); };
@@ -347,9 +361,9 @@
     if (correction) {
       var b = this, id = correction.id, g = generation; b.disabled = true; b.textContent = "Enregistrement…";
       api("PUT", "/api/oeuvres/" + id + "/fiche", { titre: fiche.titre, serie_id: fiche.serie_id,
-          annee: fiche.annee, mois: fiche.mois, vers: fiche.vers, techniques: fiche.techniques })
+          annee: fiche.annee, mois: fiche.mois, vers: fiche.vers, techniques: fiche.techniques, lieu: fiche.lieu || "" })
         // le code peut changer (code provisoire « XX » devenu définitif) : on le reprend de la réponse
-        .then(function () { return api("GET", "/api/catalogue/" + id); })
+        .then(function () { retenirLieu(); return api("GET", "/api/catalogue/" + id); })
         .then(function (o) {
           if (g !== generation) return;            // parti entre-temps : c'est enregistré, on ne revient pas
           correction = null; historique.pop(); historique.pop();
@@ -359,7 +373,8 @@
       return;
     }
     var corps = { titre: fiche.titre, serie_id: fiche.serie_id, format: fiche.format, annee: fiche.annee,
-                  mois: fiche.mois, vers: fiche.vers, techniques: fiche.techniques };
+                  mois: fiche.mois, vers: fiche.vers, techniques: fiche.techniques, lieu: fiche.lieu || "" };
+    retenirLieu();
     var p = oeuvre && (oeuvre.etat === "attente" || oeuvre.etat === "verification")
       ? api("PUT", "/api/oeuvres/" + oeuvre.id, corps) : api("POST", "/api/oeuvres", corps);
     p.then(ici(ouvrirOeuvre)).catch(alerte);

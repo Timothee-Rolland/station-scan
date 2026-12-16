@@ -28,6 +28,9 @@ DEPOT_FICHIER = _env("STATION_DEPOT_FICHIER", "0") == "1"  # bouton « Utiliser 
 MEMOIRE_REDUITE = _env("STATION_MEMOIRE", "") == "reduite"  # Pi de 1 Go : pas de cache d'image
 SIMULATION_DELAY = float(_env("STATION_SIM_DELAY", "2"))
 
+# Clé partagée avec le site : seul le Worker du site, par le tunnel, appelle /site/… (voir app/site.py).
+CLE_SITE = _env("STATION_CLE_SITE", "")
+
 ARTISTE = _env("STATION_ARTISTE", "Cécile Rolland-Haas")
 
 # Code d'œuvre interne à l'atelier (le site garde ses propres numéros, il fait foi) :

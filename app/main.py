@@ -250,6 +250,7 @@ def referentiel():
             "techniques": [dict(r) for r in c.execute("SELECT * FROM techniques ORDER BY ordre, nom")],
             "series": [dict(r, techniques=json.loads(r["techniques"]))
                        for r in c.execute("SELECT * FROM series ORDER BY nom COLLATE NOCASE")],
+            "lieux": [r["nom"] for r in c.execute("SELECT nom FROM lieux ORDER BY nom COLLATE NOCASE")],
             "formats": FORMATS,
             "pilotage": scanner.peut_piloter(),
             "depot_fichier": config.SCANNER_MODE == "simulation" or config.DEPOT_FICHIER,
@@ -307,6 +308,25 @@ class Fiche(BaseModel):
     mois: Optional[int] = Field(default=None, ge=1, le=12)
     vers: bool = False
     techniques: list[int] = []
+    lieu: Optional[str] = Field(default=None, max_length=200)
+
+
+def _lieu(c, nom: Optional[str]) -> Optional[str]:
+    """Lieu tel qu'il est écrit dans la liste (créé s'il est nouveau), ou None."""
+    nom = " ".join((nom or "").split())
+    if not nom:
+        return None
+    ex = c.execute("SELECT nom FROM lieux WHERE nom=? COLLATE NOCASE", (nom,)).fetchone()
+    if ex:
+        return ex["nom"]
+    c.execute("INSERT INTO lieux (nom) VALUES (?)", (nom,))
+    return nom
+
+
+def _verifier_pas_publiee(o: dict) -> None:
+    if o.get("site_publiee"):
+        raise HTTPException(409, f"Cette œuvre est publiée sur le site ({o.get('site_id') or 'CRH'}) : "
+                                 "sa fiche se modifie maintenant dans l'atelier du site")
 
 
 @app.get("/api/en-cours")
@@ -323,9 +343,9 @@ def creer(f: Fiche):
         raise HTTPException(422, "Format inconnu")
     with db.tx() as c:
         cur = c.execute("""INSERT INTO oeuvres (titre, serie_id, format, annee, mois, vers,
-                           techniques, plusieurs_parties) VALUES (?,?,?,?,?,?,?,?)""",
+                           techniques, plusieurs_parties, lieu) VALUES (?,?,?,?,?,?,?,?,?)""",
                         ((f.titre or "").strip() or None, f.serie_id, f.format, f.annee, f.mois,
-                         int(f.vers), json.dumps(f.techniques), int(f.format == "plusieurs")))
+                         int(f.vers), json.dumps(f.techniques), int(f.format == "plusieurs"), _lieu(c, f.lieu)))
         if f.serie_id:  # la série retient les derniers choix
             c.execute("UPDATE series SET techniques=?, format=COALESCE(format,?), annee=COALESCE(annee,?) WHERE id=?",
                       (json.dumps(f.techniques), f.format, f.annee, f.serie_id))
@@ -346,9 +366,9 @@ def modifier(oid: int, f: Fiche):
         if o["etat"] in ("validee", "annulee"):
             raise HTTPException(409, "Cette œuvre est déjà enregistrée")
         c.execute("""UPDATE oeuvres SET titre=?, serie_id=?, format=?, annee=?, mois=?, vers=?,
-                     techniques=?, plusieurs_parties=? WHERE id=?""",
+                     techniques=?, plusieurs_parties=?, lieu=? WHERE id=?""",
                   ((f.titre or "").strip() or None, f.serie_id, f.format, f.annee, f.mois, int(f.vers),
-                   json.dumps(f.techniques), int(f.format == "plusieurs"), oid))
+                   json.dumps(f.techniques), int(f.format == "plusieurs"), _lieu(c, f.lieu), oid))
         return _oeuvre(c, oid)
 
 
@@ -714,6 +734,7 @@ def refaire_fusion(oid: int):
         o = _oeuvre(c, oid)
         if o["etat"] != "validee":
             raise HTTPException(409, "Seule une œuvre enregistrée peut être refusionnée")
+        _verifier_pas_publiee(o)
         parties = c.execute("SELECT * FROM parties WHERE oeuvre_id=? AND etat='pret' ORDER BY numero",
                             (oid,)).fetchall()
     if len(parties) < 2:
@@ -864,6 +885,9 @@ class Correction(BaseModel):
     mois: Optional[int] = Field(default=None, ge=1, le=12)
     vers: bool = False
     techniques: list[int] = []
+    lieu: Optional[str] = Field(default=None, max_length=200)          # None : inchangé
+    largeur_cm: Optional[float] = Field(default=None, gt=0, le=10000)   # None : inchangé (mesuré au scan)
+    hauteur_cm: Optional[float] = Field(default=None, gt=0, le=10000)
 
 
 @app.put("/api/oeuvres/{oid}/fiche")
@@ -871,7 +895,15 @@ def corriger(oid: int, f: Correction):
     """Corrige la fiche d'une œuvre enregistrée : métadonnées de tous ses fichiers réécrites, dossier
     et fichiers renommés si le titre, la date ou la série changent (et le Drive suit).
     Le code ne change pas : c'est l'identifiant de l'œuvre, sauf un code provisoire sans année
-    (« XX »), remplacé une fois par un vrai code quand l'année est saisie."""
+    (« XX »), remplacé une fois par un vrai code quand l'année est saisie.
+    Une œuvre publiée sur le site ne se corrige plus ici : c'est le site qui renvoie sa fiche."""
+    with db.tx() as c:
+        _verifier_pas_publiee(_oeuvre(c, oid))
+    return corriger_fiche(oid, f)
+
+
+def corriger_fiche(oid: int, f: Correction) -> dict:
+    """Correction d'une fiche, depuis l'appli ou envoyée par le site (app/site.py)."""
     with _verrou_fiche:      # une correction à la fois
         if (_enregistrements.get(oid) or {}).get("etat") == "en_cours":
             raise HTTPException(409, "La fusion de cette œuvre est en cours : attends qu'elle soit finie")
@@ -896,6 +928,12 @@ def _corriger(oid: int, f: Correction) -> dict:
         c.execute("""UPDATE oeuvres SET titre=?, serie_id=?, annee=?, mois=?, vers=?, techniques=? WHERE id=?""",
                   ((f.titre or "").strip() or None, f.serie_id, f.annee, f.mois, int(f.vers),
                    json.dumps(f.techniques), oid))
+        if f.lieu is not None:
+            c.execute("UPDATE oeuvres SET lieu=? WHERE id=?", (_lieu(c, f.lieu), oid))
+        for k in ("largeur_cm", "hauteur_cm"):
+            if getattr(f, k) is not None:
+                c.execute(f"UPDATE oeuvres SET {k}=? WHERE id=?", (round(getattr(f, k), 1), oid))
+        c.execute("UPDATE oeuvres SET modifiee_le=datetime('now','localtime') WHERE id=?", (oid,))
         o = _oeuvre(c, oid)
         # code provisoire (année inconnue, « XX ») : il devient définitif dès que l'année est connue
         if "-XX-" in f"-{ancien_code}-" and o["annee"]:
@@ -1126,5 +1164,8 @@ class _StaticSansCache(StaticFiles):
         r.headers["Cache-Control"] = "no-cache"
         return r
 
+
+from . import site as _site   # noqa: E402 — la porte du site importe des fonctions définies plus haut
+app.include_router(_site.router)
 
 app.mount("/static", _StaticSansCache(directory=STATIC), name="static")
