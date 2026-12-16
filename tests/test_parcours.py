@@ -869,3 +869,20 @@ def test_couture_sans_encoche_quand_les_bords_sont_decales():
     assert (k[10:20] == 255).all() and (k[:10] == 0).all()
     assert (px[12:18, 60:] == 200).all()                  # la page de gauche, seule, telle quelle
     assert (px[40:, 70:] == 100).all() and (px[40:, :10] == 200).all()
+
+
+def test_rien_ne_bouge_pendant_l_enregistrement(client):
+    """Pendant la fusion, ni scan, ni envoi, ni sens, ni annulation : les fichiers ne doivent pas bouger."""
+    import time
+    from app import main
+    o = client.post("/api/oeuvres", json={"format": "a3", "titre": "Pendant"}).json()
+    main._enregistrements[o["id"]] = {"etat": "en_cours", "etape": "Fusion", "debut": time.time()}
+    try:
+        assert client.post(f"/api/oeuvres/{o['id']}/scanner").status_code == 409
+        assert client.put(f"/api/oeuvres/{o['id']}/sens", json={"sens": "bas"}).status_code == 409
+        assert client.post(f"/api/oeuvres/{o['id']}/annuler").status_code == 409
+        assert client.put(f"/api/oeuvres/{o['id']}", json={"format": "a3", "titre": "x"}).status_code == 409
+        assert client.get("/api/en-cours").json()["enregistrement"]["etat"] == "en_cours"
+    finally:
+        main._enregistrements.pop(o["id"], None)
+    assert client.post(f"/api/oeuvres/{o['id']}/annuler").status_code == 200

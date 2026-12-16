@@ -332,8 +332,15 @@ def creer(f: Fiche):
         return _oeuvre(c, cur.lastrowid)
 
 
+def _pas_pendant_enregistrement(oid: int):
+    """Pendant l'enregistrement (fusion…), l'œuvre et ses fichiers ne doivent pas bouger."""
+    if (_enregistrements.get(oid) or {}).get("etat") == "en_cours":
+        raise HTTPException(409, "L'enregistrement de cette œuvre est en cours : attends qu'il soit fini")
+
+
 @app.put("/api/oeuvres/{oid}")
 def modifier(oid: int, f: Fiche):
+    _pas_pendant_enregistrement(oid)
     with db.tx() as c:
         o = _oeuvre(c, oid)
         if o["etat"] in ("validee", "annulee"):
@@ -380,6 +387,7 @@ def _nouvelle_partie(oid: int, refaire: Optional[int]) -> Optional[int]:
 @app.post("/api/oeuvres/{oid}/scanner")
 def scanner_partie(oid: int, refaire: Optional[int] = None):
     """Démarre le scan d'une nouvelle partie (ou remplace la partie `refaire`)."""
+    _pas_pendant_enregistrement(oid)
     pid = _nouvelle_partie(oid, refaire)
     if pid and scanner.peut_piloter():
         threading.Thread(target=_lancer_scan, args=(oid, pid), daemon=True).start()
@@ -404,6 +412,7 @@ def deposer_fichier(oid: int, fichier: UploadFile, refaire: Optional[int] = None
     ext = Path(fichier.filename or "").suffix.lower()
     if ext not in scanner.FORMATS_IMAGE:
         raise HTTPException(422, "Format non pris en charge : JPEG, PNG ou TIFF")
+    _pas_pendant_enregistrement(oid)
     pid = _nouvelle_partie(oid, refaire)
     if not pid:
         raise HTTPException(409, "Un scan est déjà en cours")
@@ -487,6 +496,7 @@ def _calculer_assemblage(oid: int, parties=None) -> dict:
 
 @app.post("/api/oeuvres/{oid}/assembler")
 def assembler(oid: int):
+    _pas_pendant_enregistrement(oid)
     with db.tx() as c:
         o = _oeuvre(c, oid)
     prets = [p for p in o["parties"] if p["etat"] == "pret"]
@@ -502,6 +512,7 @@ class Sens(BaseModel):
 
 @app.put("/api/oeuvres/{oid}/sens")
 def changer_sens(oid: int, s: Sens):
+    _pas_pendant_enregistrement(oid)
     with db.tx() as c:
         _oeuvre(c, oid)
         c.execute("UPDATE oeuvres SET sens=?, assemblage=NULL WHERE id=?", (s.sens, oid))
@@ -779,6 +790,7 @@ def _refaire_fusion(oid: int) -> None:
 
 @app.post("/api/oeuvres/{oid}/annuler")
 def annuler(oid: int):
+    _pas_pendant_enregistrement(oid)
     with db.tx() as c:
         _oeuvre(c, oid)
         c.execute("UPDATE oeuvres SET etat='annulee' WHERE id=? AND etat!='validee'", (oid,))
@@ -977,6 +989,7 @@ def changer_cadrage(pid: int, cad: Optional[Cadrage] = None, auto: bool = False)
         o = c.execute("SELECT etat FROM oeuvres WHERE id=?", (p["oeuvre_id"],)).fetchone()
         if o["etat"] not in ("attente", "verification"):
             raise HTTPException(409, "Cette œuvre est déjà enregistrée")
+    _pas_pendant_enregistrement(p["oeuvre_id"])
     if auto or cad is None:
         nouveau = None  # redétection
     else:

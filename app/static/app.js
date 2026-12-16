@@ -74,7 +74,7 @@
   function ici(fn) { var g = generation; return function (x) { if (g === generation) return fn(x); }; }
 
   function afficher(nom, sansHistorique) {
-    if ($("ecran-" + nom).hidden) generation++;   // on change vraiment d'écran
+    if ($("ecran-" + nom).hidden) { generation++; clearTimeout(minuteur); }   // on change vraiment d'écran
     ["accueil","catalogue","dossiers","oeuvre","fiche","scan","verif","cadrage","fin"].forEach(function (n) { $("ecran-" + n).hidden = n !== nom; });
     $("titre-ecran").textContent = nom === "fiche" && correction ? "Modifier l'œuvre" : TITRES[nom];
     if (!sansHistorique) historique.push(nom);
@@ -252,7 +252,18 @@
     }).catch(function () {});
   }
   $("btn-nouvelle").onclick = function () { correction = null; oeuvre = null; $("mode-serie").hidden = true; fiche = nouvelleFiche(); dessinerFiche(); afficher("fiche"); };
-  $("btn-reprendre").onclick = function () { fiche = nouvelleFiche(oeuvre); fiche.titre = oeuvre.titre || ""; ouvrirOeuvre(oeuvre); };
+  $("btn-reprendre").onclick = function () {
+    // relire l'œuvre : un scan ou un envoi a pu finir depuis l'arrivée sur l'accueil
+    var g = generation;
+    api("GET", "/api/en-cours").then(function (o) {
+      if (g !== generation) return;
+      if (!o) { chargerAccueil(); return; }
+      fiche = nouvelleFiche(o); fiche.titre = o.titre || "";
+      var e = o.enregistrement;
+      if (e && e.etat === "en_cours") { dessinerVerif(o); $("btn-valider").click(); return; }   // reprend l'avancement, ne relance rien
+      ouvrirOeuvre(o);
+    }).catch(alerte);
+  };
 
   // ---------- fiche ----------
   function puce(texte, actif, clic, aide) {
@@ -476,8 +487,8 @@
   }
   function surveiller() {
     clearTimeout(minuteur);
+    var g = generation;   // lu avant l'attente : un Retour pendant l'attente annule le suivi
     minuteur = setTimeout(function () {
-      var g = generation;
       api("GET", "/api/oeuvres/" + oeuvre.id).then(function (o) { if (g === generation) ouvrirOeuvre(o); })
         .catch(function () { if (g === generation) surveiller(); });
     }, 1500);
