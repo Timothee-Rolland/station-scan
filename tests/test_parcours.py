@@ -379,6 +379,13 @@ def test_dossiers_des_archives(client, tmp_path):
     assert d["oeuvre"] and d["vignette"] and d["nom"] == f"Vue - 2021 ({v['code']})"
     dans = client.get("/api/dossiers", params={"chemin": d["chemin"]}).json()
     assert dans["oeuvre"]["code"] == v["code"] and len(dans["parents"]) == 3
+    assert client.get(dans["oeuvre"]["image"]).headers["content-type"] == "image/webp"   # image légère en tête
+    fiche = client.get(f"/api/catalogue/{dans['oeuvre']['id']}").json()
+    assert fiche["code"] == v["code"] and fiche["dossier"] == d["chemin"] and client.get(fiche["image"]).status_code == 200
+    assert client.get("/api/catalogue/99999").status_code == 404
+    for adresse in ("/oeuvres", f"/oeuvres/{fiche['id']}-{v['code']}", "/dossiers", "/dossiers/Sans%20s%C3%A9rie/x", "/nouvelle"):
+        rep = client.get(adresse)
+        assert rep.status_code == 200 and "app.js" in rep.text, adresse      # chaque écran a son adresse
     noms = [f["nom"] for f in dans["fichiers"]]
     assert "Fiche.txt" in noms and not any(n.startswith(".") for n in noms)
     assert {x["nom"] for x in dans["dossiers"]} >= {"Scans d'origine", "Versions web"}

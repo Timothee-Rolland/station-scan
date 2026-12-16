@@ -809,15 +809,34 @@ def catalogue(limite: int = 60, q: str = ""):
                     continue
             if len(out) >= limite:
                 break
-            d["nb_parties"] = c.execute("SELECT COUNT(*) FROM parties WHERE oeuvre_id=? AND etat='pret'",
-                                        (d["id"],)).fetchone()[0]
-            if not d.get("dossier") and (config.ARCHIVE_DIR / d["code"]).is_dir():   # toutes premières archives
-                d["dossier"] = d["code"]
-            d["vignette"] = f"/media/web/{d['code']}-{imaging.VIGNETTE_PX}.webp"
-            d["image"] = f"/media/web/{d['code']}-2000.webp"
-            d.pop("assemblage", None)
-            out.append(d)
+            out.append(_entree_catalogue(c, d))
         return out
+
+
+def _entree_catalogue(c, d: dict) -> dict:
+    d["nb_parties"] = c.execute("SELECT COUNT(*) FROM parties WHERE oeuvre_id=? AND etat='pret'",
+                                (d["id"],)).fetchone()[0]
+    if not d.get("dossier") and (config.ARCHIVE_DIR / d["code"]).is_dir():   # toutes premières archives
+        d["dossier"] = d["code"]
+    d["vignette"] = _url(config.WEB_DIR / f"{d['code']}-{imaging.VIGNETTE_PX}.webp")
+    d["image"] = _url(config.WEB_DIR / f"{d['code']}-2000.webp")
+    d.pop("assemblage", None)
+    return d
+
+
+@app.get("/api/catalogue/{oid}")
+def entree_catalogue(oid: int):
+    """Une œuvre enregistrée, comme dans le catalogue (pour ouvrir son adresse directement)."""
+    with db.tx() as c:
+        noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}
+        r = c.execute("""SELECT oeuvres.*, series.nom AS serie FROM oeuvres
+                         LEFT JOIN series ON series.id = oeuvres.serie_id
+                         WHERE etat='validee' AND oeuvres.id=?""", (oid,)).fetchone()
+        if not r:
+            raise HTTPException(404, "Cette œuvre n'existe plus")
+        d = dict(r, techniques=json.loads(r["techniques"]))
+        d["techniques_noms"] = [noms[t] for t in d["techniques"] if t in noms]
+        return _entree_catalogue(c, d)
 
 
 def _dpi(image: Path) -> int:
@@ -1015,6 +1034,10 @@ def dossiers(chemin: str = ""):
         par_dossier = {(r["dossier"] or r["code"]): dict(r) for r in c.execute(
             "SELECT id, code, dossier FROM oeuvres WHERE etat='validee' AND code IS NOT NULL")}
     res = {"chemin": rel, "parents": parents, "dossiers": [], "fichiers": [], "oeuvre": par_dossier.get(rel)}
+    if res["oeuvre"]:   # version web rapide à charger, en tête du dossier de l'œuvre
+        code = res["oeuvre"]["code"]
+        res["oeuvre"]["image"] = _url(config.WEB_DIR / f"{code}-2000.webp")
+        res["oeuvre"]["vignette"] = _url(config.WEB_DIR / f"{code}-{imaging.VIGNETTE_PX}.webp")
     for e in sorted(p.iterdir(), key=lambda x: _ordre_naturel(x.name)):
         if e.name.startswith("."):
             continue
@@ -1068,7 +1091,13 @@ def media(chemin: str):
 
 
 @app.get("/")
-def accueil():
+@app.get("/oeuvres")
+@app.get("/oeuvres/{reste:path}")
+@app.get("/dossiers")
+@app.get("/dossiers/{reste:path}")
+@app.get("/nouvelle")
+def accueil(reste: str = ""):
+    """Chaque écran a son adresse ; l'interface lit l'adresse et ouvre le bon écran."""
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
 
