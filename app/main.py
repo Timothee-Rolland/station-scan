@@ -223,6 +223,10 @@ def _demarrage() -> None:
             c.execute("UPDATE parties SET etat='erreur', erreur='Scan interrompu' WHERE etat='scan'")
     if config.SCANNER_MODE == "dossier":
         threading.Thread(target=_surveiller_dossier, daemon=True).start()
+    try:
+        _vider_fusions_precedentes()
+    except OSError:
+        log.exception("Ménage des anciennes fusions impossible")
 
 
 @asynccontextmanager
@@ -766,6 +770,16 @@ def refaire_fusion(oid: int):
     return lire(oid)
 
 
+def _vider_fusions_precedentes() -> None:
+    """Anciennes fusions gardées dans les dossiers (« Fusion précédente du … ») : à la corbeille du Pi."""
+    for d in config.ARCHIVE_DIR.glob("*/*/Fusion précédente du *"):
+        if d.is_dir():
+            dest = config.TRASH_DIR / f"{d.parent.name} - {d.name}"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(d), str(dest))
+            log.info("Ancienne fusion mise à la corbeille : %s", d)
+
+
 def _refaire_fusion(oid: int) -> None:
     with db.tx() as c:
         o = _oeuvre(c, oid)
@@ -784,12 +798,13 @@ def _refaire_fusion(oid: int) -> None:
     try:
         _ecrire_archive(neuf, lib, o["code"], fiche, parties, {"sens": sens, "assemblage": None}, oid,
                         copier_origines=False)
-        # l'ancienne fusion part dans un sous-dossier, la nouvelle prend sa place
+        # la nouvelle prend la place de l'ancienne, qui part dans la corbeille du Pi (hors des archives) ;
+        # les scans d'origine ne bougent jamais
         _etape(oid, "Rangement")
-        ancien = final / f"Fusion précédente du {datetime.now():%Y-%m-%d %Hh%M}"
-        ancien.mkdir()
+        ancien = config.TRASH_DIR / f"oeuvre-{oid}-{o['code']}-fusion-du-{datetime.now():%Y-%m-%d-%Hh%M%S}"
+        ancien.mkdir(parents=True)
         for e in list(final.iterdir()):
-            if e.name == rangement.ORIGINES or e.name.startswith("Fusion précédente"):
+            if e.name == rangement.ORIGINES:
                 continue
             if e.name == rangement.FICHE_JSON:
                 shutil.copy2(e, ancien / e.name)

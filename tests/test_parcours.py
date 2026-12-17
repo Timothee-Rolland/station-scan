@@ -202,7 +202,7 @@ def test_assemblage_leporello(client, tmp_path):
     assert origines[0].read_bytes() == (tmp_path / "p0.jpg").read_bytes()
     assert not list((tmp_path / "archives").rglob(".en-cours-*"))
     assert abs(v["largeur_cm"] - 3000 / 300 * 2.54) < 0.3
-    # refaire la fusion depuis les scans d'origine : l'ancienne est gardée, le code ne change pas
+    # refaire la fusion depuis les scans d'origine : l'ancienne part à la corbeille, le code ne change pas
     import time
     assert [x for x in client.get("/api/catalogue").json() if x["id"] == v["id"]][0]["nb_parties"] == 3
     r = client.post(f"/api/oeuvres/{v['id']}/refaire-fusion")
@@ -214,7 +214,8 @@ def test_assemblage_leporello(client, tmp_path):
         assert o["enregistrement"]["etat"] != "erreur", o["enregistrement"]
         time.sleep(0.2)
     assert o["code"] == v["code"] and o["etat"] == "validee"
-    anciens = list(arch.glob("Fusion précédente du *"))
+    assert not list(arch.glob("Fusion précédente du *"))              # l'ancienne : à la corbeille
+    anciens = list((tmp_path / "corbeille").glob(f"oeuvre-{v['id']}-*-fusion-du-*"))
     assert len(anciens) == 1 and (anciens[0] / f"{lib}.png").exists()
     with Image.open(arch / f"{lib}.png") as im:
         assert abs(im.width - 3000) < 15, im.size

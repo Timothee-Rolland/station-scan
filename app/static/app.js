@@ -147,7 +147,7 @@
     r.disabled = false; r.textContent = "↻ Refaire la fusion";
     r.onclick = function () {
       confirmer("Refaire la fusion des " + o.nb_parties + " scans ? Cela prend plusieurs minutes. " +
-                "L'ancienne fusion est gardée dans le dossier de l'œuvre.", function () {
+                "La nouvelle remplace l'ancienne, avec la même fiche ; les scans d'origine ne bougent pas.", function () {
         r.disabled = true; r.textContent = "Fusion…";
         var g = generation;
         function suivre(x) {
