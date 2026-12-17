@@ -474,6 +474,7 @@ COUV_MIN = 900           # px : couverture plus courte que cela : on n'y touche 
 COUV_POUSSIERE = 41      # px : une bosse plus étroite, le long d'un côté, est une poussière collée au bord
 COUV_PLI = 25            # px : un creux plus étroit, le long d'un côté, est un pli sombre de la toile
 COUV_PLI_COIN = 121      # px : disque qui ferme les plis sombres de l'arrondi
+COUV_CREUX = 8           # px : profondeur comblée au plus, dans l'arrondi, là où il est en creux
 COUV_ECART = 14          # px : au plus en dehors du bord suivi (au-delà : reflet, doigt)
 
 
@@ -566,7 +567,12 @@ def _coin_de_toile(img: np.ndarray, qh: np.ndarray, qg: np.ndarray, h: str, g: s
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, disque(31))                        # les plis d'abord, pour que
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, disque(45))                         # la poussière parte seule
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, disque(p))
-    m = cv2.GaussianBlur(m.astype(np.float32), (0, 0), 4)[p:-p, p:-p]
+    m = m[p:-p, p:-p]                                                           # un coin de carnet est bombé :
+    tours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)    # un creux y est un pli sombre
+    bombe = cv2.fillPoly(np.zeros_like(m), [cv2.convexHull(np.concatenate(tours))], 1)
+    m = np.maximum(m, bombe & cv2.dilate(m, disque(2 * COUV_CREUX + 1)))
+    m = cv2.copyMakeBorder(m, 20, 20, 20, 20, cv2.BORDER_REPLICATE)
+    m = cv2.GaussianBlur(m.astype(np.float32), (0, 0), 4)[20:-20, 20:-20]
     rh, rg = _premier_passage(m), _premier_passage(m.T)
     for r in (rh, rg):
         bon = np.flatnonzero(np.isfinite(r))

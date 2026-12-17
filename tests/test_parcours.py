@@ -624,6 +624,19 @@ def test_couverture_poussiere_et_plis():
     assert np.abs(c.gauche[y0 + 10:y0 + 400] - net.gauche[y0 + 10:y0 + 400]).max() < 5
 
 
+def test_couverture_creux_avant_le_coin():
+    """Un pli sombre et large juste avant l'arrondi ne creuse pas le bord : un coin de carnet est bombé."""
+    import numpy as np
+    from app import detourage
+    scan, (x0, y0, y1) = _scan_couverture(0)
+    net = _bord_visible(detourage.contour(scan), "gauche")
+    for i in range(80):                                     # 80 px de long, 5 px de profond
+        p = round(5 * np.sin(np.pi * i / 80))
+        scan[y0 + 130 + i, x0 - 2:x0 + 4 + p] = 5
+    v = _bord_visible(detourage.contour(scan), "gauche")[y0 + 110:y0 + 240]
+    assert np.abs(v - net[y0 + 110:y0 + 240]).max() < 2.5
+
+
 def test_bord_de_papier_pas_lisse():
     """Hors couverture, rien ne change : le bord d'un papier qui ondule est suivi au plus près."""
     import numpy as np
