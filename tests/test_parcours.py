@@ -565,6 +565,65 @@ def test_couverture_du_carnet_gardee():
     assert np.abs(bas - (1899 + l)).max() < 4, (bas.min(), bas.max())
 
 
+def _scan_couverture(vague, rayon=150, l=40):
+    """Scan d'un carnet : papier clair, couverture sombre à coin arrondi dont la toile gondole de ± `vague` px."""
+    import numpy as np
+    W, H, x0, y0, y1 = 4000, 2400, 560, 260, 1940
+    X, Y = np.meshgrid(np.arange(W, dtype="float32"), np.arange(H, dtype="float32"))
+    ondeX, ondeY = vague * np.sin(X / 45), vague * np.sin(Y / 45)
+    dx, dh, db = X - x0 - ondeY, Y - y0 - ondeX, y1 - Y - ondeX
+    dy = np.minimum(dh, db)
+    coin = (dx < rayon) & (dy < rayon)
+    dedans = np.where(coin, np.hypot(rayon - dx, rayon - dy) < rayon, (dx > 0) & (dy > 0))
+    scan = np.full((H, W, 3), 5, np.uint8)
+    scan[dedans] = 45
+    papier = dedans & (dx > l) & (dy > l) & ~(coin & (np.hypot(rayon - dx, rayon - dy) > rayon - l))
+    scan[papier] = 240
+    return scan, (x0, y0, y1)
+
+
+def test_couverture_gondolee_lissee():
+    """La toile d'une couverture fait des vagues de quelques px : son bord est droit, son coin régulier, et
+    la couverture garde toute son épaisseur."""
+    import numpy as np
+    from app import detourage
+    scan, (x0, y0, y1) = _scan_couverture(4)
+    c = detourage.contour(scan)
+    for v, vrai in ((c.haut[900:3600], y0), (c.bas[900:3600], y1), (c.gauche[600:1600], x0)):
+        droite = np.polyval(np.polyfit(np.arange(len(v)), v, 1), np.arange(len(v)))
+        assert np.abs(v - droite).max() < 1.5 and abs(np.median(v) - vrai) < 5
+    t = np.arange(0, 140)                                   # l'arc : jamais rogné, courbure sans à-coup
+    vrai = y0 + 150 - np.sqrt(150 ** 2 - (150 - t) ** 2)
+    arc = c.haut[x0 + t]
+    assert np.abs(arc - vrai)[20:].max() < 12 and (np.diff(arc[5:]) <= 0.01).all()
+
+
+def test_bord_de_papier_pas_lisse():
+    """Seule une couverture est lissée : le bord d'un papier qui ondule est suivi au plus près."""
+    import numpy as np
+    from app import detourage
+    W, H = 4000, 2400
+    bord = 300 + 6 * np.sin(np.arange(W) / 80)
+    scan = np.full((H, W, 3), 5, np.uint8)
+    y = np.arange(H)[:, None]
+    scan[(y > bord[None]) & (y < 1900)] = 235
+    scan[:, :400] = scan[:, 3600:] = 5
+    c = detourage.contour(scan)
+    assert np.abs(c.haut[600:3400] - bord[600:3400]).max() < 2.5
+
+
+def test_halo_gris_devant_la_couverture():
+    """Un reflet gris pâle du scanner sous une couverture n'est pas une main : la couverture reste entière."""
+    import numpy as np
+    from app import detourage
+    scan, (x0, y0, y1) = _scan_couverture(0, l=12)
+    bande = scan[:, 1500:1590]
+    bande[y1 + 1:y1 + 280] = 16
+    c = detourage.contour(scan)
+    assert not c.mains["bas"]
+    assert np.abs(c.bas[1400:1700] - y1).max() < 5
+
+
 @pytest.mark.parametrize("bas_main", [1250, 1700])
 def test_main_contre_la_vitre(bas_main):
     """Une main qui cache le côté droit jusqu'au bord de la vitre : le bord du papier est quand même suivi."""
