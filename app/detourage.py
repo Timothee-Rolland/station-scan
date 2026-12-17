@@ -464,13 +464,17 @@ def _bouts_d_equerre(cotes: dict, W: int, H: int) -> None:
         cotes[c] = np.where(loin, m + s * y, v).astype(np.float32)
 
 
-# La toile d'une couverture de carnet gondole de 4 à 10 px (0,2 à 0,4 mm) : suivi au pixel, son bord fait
-# des vagues à l'écran. Le long d'une couverture, et là seulement, le bord est régularisé.
-COUV_DEHORS = 3.0        # px : au plus en dehors du vrai bord (la couleur est relue au-dedans)
-COUV_RETRAIT = 2.0       # px rendus à la couverture (compense BORD_RETRAIT_PX : bande parfois large de 8 px)
-COUV_LISSAGE = 250       # px : écart-type du lissage le long du bord
-COUV_COIN = 260          # px : longueur du bord, depuis le coin, occupée par l'arrondi
+# La toile d'une couverture de carnet se fond dans le noir du scanner sur 6 à 9 px. Son bord est l'endroit où
+# elle tombe à un niveau de gris fixe (la règle de _suivre, qui dépend de la clarté locale, ajoutait des
+# vagues et rognait quelques px). Le long d'une couverture, et là seulement, la découpe passe sur cette ligne.
+COUV_NIVEAU = 20.0       # gris : fond 3 à 12, toile 35 à 60
+COUV_COIN = 320          # px : longueur du bord, depuis le coin, traitée avec l'arrondi
+COUV_FOND = 17.0         # gris : fond plus clair que cela devant une main, le bord ne se mesure pas
 COUV_MIN = 900           # px : couverture plus courte que cela : on n'y touche pas
+COUV_POUSSIERE = 41      # px : une bosse plus étroite, le long d'un côté, est une poussière collée au bord
+COUV_PLI = 25            # px : un creux plus étroit, le long d'un côté, est un pli sombre de la toile
+COUV_PLI_COIN = 121      # px : disque qui ferme les plis sombres de l'arrondi
+COUV_ECART = 14          # px : au plus en dehors du bord suivi (au-delà : reflet, doigt)
 
 
 def _gauss(v: np.ndarray, s: float) -> np.ndarray:
@@ -493,101 +497,149 @@ def _couverture(v: np.ndarray, q: np.ndarray) -> np.ndarray:
     return (g > 20) & (g < 90) & (g - p.min(-1) < 10) & (y > IGNORE)
 
 
-def _lisser_couverture(img: np.ndarray, cotes: dict) -> None:
-    """Régularise le bord des couvertures : côtés lissés, coins en arc de cercle. `cotes` : courbes
-    mesurées depuis leur propre bord du scan ; modifié sur place."""
+def _gris(z: np.ndarray) -> np.ndarray:
+    import cv2
+    return cv2.GaussianBlur(np.ascontiguousarray(z).astype(np.float32).mean(-1), (0, 0), 1.5)
+
+
+def _bord_de_toile(v: np.ndarray, q: np.ndarray, a: int, z: int) -> tuple[np.ndarray, np.ndarray]:
+    """Bord réel de la toile entre a et z, sur la vue d'un côté : de la toile vers le noir, la ligne où le
+    gris passe sous COUV_NIVEAU (au dixième de px). Poussières collées et plis sombres effacés.
+    Rend aussi le gris du liseré sombre juste dehors."""
+    import cv2
+    x = np.arange(a, z)
+    ref = np.rint(q[a:z]).astype(int)
+    dehors, dedans = COUV_ECART + 4, 8
+    y0, y1 = max(0, int(ref.min()) - dehors - 6), min(v.shape[0], int(ref.max()) + dedans + 8)
+    g = _gris(v[y0:y1, a:z])
+    lig = np.clip(ref[None] - y0 + np.arange(-dehors, dedans)[:, None], 0, g.shape[0] - 1)
+    b = g[lig, np.arange(z - a)[None]]
+    fond = _mediane(cv2.blur(b[:dehors + 2], (9, 3)).min(0), 101, 4)      # le liseré noir contre la toile
+    seuil = np.maximum(COUV_NIVEAU, fond + 6)
+    sous = b < seuil
+    k = dehors + 3 - sous[dehors + 3::-1].argmax(0)         # dernier px sombre avant la toile
+    k = np.where(sous[:dehors + 4].any(0), k, dehors).astype(int)
+    i = np.arange(z - a)
+    d = b[k + 1, i] - b[k, i]
+    r = (ref - dehors + k + np.clip((seuil - b[k, i]) / np.maximum(d, 0.5), 0, 1)).astype(np.float32)
+    r = np.maximum(r, q[a:z] - COUV_ECART)
+    pente = np.polyval(np.polyfit(x, r, 1), x)
+    u = (r - pente)[None].astype(np.float32)
+    u = cv2.morphologyEx(u, cv2.MORPH_CLOSE, np.ones((1, COUV_POUSSIERE), np.uint8))
+    u = cv2.morphologyEx(u, cv2.MORPH_OPEN, np.ones((1, COUV_PLI), np.uint8))
+    return _gauss(u[0], 4) + pente.astype(np.float32), fond
+
+
+def _premier_passage(m: np.ndarray) -> np.ndarray:
+    """Par colonne, la première ligne où m monte à 0,5 (NaN si aucune)."""
+    ok = m >= 0.5
+    j = ok.argmax(0)
+    i = np.arange(m.shape[1])
+    h = np.maximum(j - 1, 0)
+    r = np.where(j > 0, j - (m[j, i] - 0.5) / np.maximum(m[j, i] - m[h, i], 1e-3), 0).astype(np.float32)
+    r[~ok.any(0)] = np.nan
+    return r
+
+
+def _coin_de_toile(img: np.ndarray, qh: np.ndarray, qg: np.ndarray, h: str, g: str):
+    """Bord réel d'un coin de couverture : les deux courbes (haut ou bas, gauche ou droite) sur les premiers
+    px, comptées depuis le coin du scan. None si ce n'est pas un coin net."""
+    import cv2
+    vue = img[::-1 if h == "bas" else 1, ::-1 if g == "droite" else 1]
+    n = int(np.median(qg)) + COUV_COIN, int(np.median(qh)) + COUV_COIN          # largeur, hauteur du carré
+    if min(n) < COUV_COIN or n[0] > len(qh) or n[1] > len(qg):
+        return None
+    qh, qg = qh[:n[0]], qg[:n[1]]
+    z = _gris(vue[:n[1], :n[0]])
+    X, Y = np.arange(n[0])[None], np.arange(n[1])[:, None]
+    hors = np.minimum(Y - qh[None], X - qg[:, None])                            # < 0 : en dehors du bord suivi
+    fond = z[(hors < -30) & (X > IGNORE) & (Y > IGNORE)]
+    m = z >= max(COUV_NIVEAU, (float(np.median(fond)) if len(fond) > 500 else 0) + 8)
+    m &= hors > -2 * COUV_ECART
+    m |= (Y > n[1] - 20) & (X > n[0] - 20)
+    nb, lab = cv2.connectedComponents(m.astype(np.uint8))
+    m = (lab == lab[-1, -1]).astype(np.uint8)
+    disque = lambda d: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d, d))
+    p = COUV_PLI_COIN
+    m = cv2.copyMakeBorder(m, p, p, p, p, cv2.BORDER_REPLICATE)
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, disque(9))                          # fil, poussière fine
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, disque(31))                        # les plis d'abord, pour que
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, disque(45))                         # la poussière parte seule
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, disque(p))
+    m = cv2.GaussianBlur(m.astype(np.float32), (0, 0), 4)[p:-p, p:-p]
+    rh, rg = _premier_passage(m), _premier_passage(m.T)
+    for r in (rh, rg):
+        bon = np.flatnonzero(np.isfinite(r))
+        if len(bon) < COUV_COIN * 0.8:
+            return None
+        r[:bon[0]] = r[bon[0]]                                                  # hors du carnet
+        r[:] = _combler(r)
+    return rh, rg
+
+
+def _epouser_couverture(img: np.ndarray, cotes: dict, mains: dict) -> None:
+    """Cale la découpe des couvertures sur le bord réel de la toile. `cotes` : courbes mesurées depuis leur
+    propre bord du scan ; modifié sur place."""
     H, W = img.shape[:2]
     brut = {c: v.copy() for c, v in cotes.items()}
-    droites = {}
+    coins = {}
     for c, q in brut.items():
         n = len(q)
         autres = ("gauche", "droite") if c in ("haut", "bas") else ("haut", "bas")
         a0 = float(np.median(brut[autres[0]])) if autres[0] in brut else None
         z0 = n - 1 - float(np.median(brut[autres[1]])) if autres[1] in brut else None
-        m = _couverture(_vue(img, c), q)
-        m = _mediane(m.astype(np.float32), 61, 1) > 0.5                   # 500 px : poussière, doigt, reflet
+        v = _vue(img, c)
+        m = _mediane(_couverture(v, q).astype(np.float32), 61, 1) > 0.5          # 500 px : poussière, doigt, reflet
         for a, z in _plages(m):
             a, z = a * 8, min(n, z * 8)
-            coin_a = a0 is not None and a < a0 + 3 * COUV_COIN
-            coin_z = z0 is not None and z > z0 - 3 * COUV_COIN
-            i = int(a0) + COUV_COIN if coin_a else a
-            j = int(z0) - COUV_COIN if coin_z else z
-            if j - i < COUV_MIN or not (coin_a or coin_z):                # sans coin : de la peinture sombre
+            coin_a = a0 is not None and a < a0 + 780
+            coin_z = z0 is not None and z > z0 - 780
+            i = int(a0) + COUV_COIN - 60 if coin_a else a
+            j = int(z0) - COUV_COIN + 60 if coin_z else z
+            if j - i < COUV_MIN or not (coin_a or coin_z):                       # sans coin : de la peinture sombre
                 continue
             r = brut[c][i:j]
-            u = _gauss(r, COUV_LISSAGE)
-            for _ in range(12):
-                u = _gauss(np.maximum(u, r - COUV_DEHORS), 60)
-            u = np.maximum(u, r - COUV_DEHORS - 1) - COUV_RETRAIT
-            t = np.ones(j - i, np.float32)                                # fondu vers le bord brut
-            f = min(300, (j - i) // 3)
-            rampe = np.linspace(0, 1, f) ** 2 * (3 - 2 * np.linspace(0, 1, f))
+            t = np.ones(j - i, np.float32)                                       # fondu vers le bord suivi
+            rampe = np.linspace(0, 1, 200, dtype=np.float32)
             if not coin_a:
-                t[:f] = rampe
+                t[:200] = rampe
             if not coin_z:
-                t[-f:] = np.minimum(t[-f:], rampe[::-1])
-            cotes[c][i:j] = t * u + (1 - t) * r
-            for coin, dehors in ((coin_a, 0), (coin_z, 1)):
-                if coin:
-                    k = (np.arange(i, i + 500) if dehors == 0 else np.arange(j - 500, j))
-                    p = np.polyfit(k, cotes[c][k], 1)
-                    b = i if dehors == 0 else j - 1
-                    p[1] += cotes[c][b] - np.polyval(p, b)                # continue avec le côté lissé
-                    droites[c, dehors] = (p, b)
+                t[-200:] = rampe[::-1]
+            reel, fond = _bord_de_toile(v, q, i, j)
+            clair = _dilater(fond > COUV_FOND, 40)
+            for d, f, *_ in mains.get(c) or ():                                  # contre une main : bord suivi ;
+                d, f = max(0, int(d) - i - 20), max(0, int(f) - i + 20)          # main lointaine, fond noir : mesuré
+                t[d:f][clair[d:f]] = 0
+            t = np.minimum(t, np.clip(_gauss(t, 8) * 2 - 1, 0, 1))
+            cotes[c][i:j] = t * (reel - BORD_RETRAIT_PX) + (1 - t) * r
+            if coin_a:
+                coins[c, 0] = i
+            if coin_z:
+                coins[c, 1] = j
     for h in ("haut", "bas"):
         for g in ("gauche", "droite"):
-            dh, dg = droites.get((h, int(g == "droite"))), droites.get((g, int(h == "bas")))
-            if dh and dg and _arrondir(brut, cotes, h, g, dh, dg, W, H):
+            fh, fg = int(g == "droite"), int(h == "bas")
+            if (h, fh) not in coins and (g, fg) not in coins:
                 continue
-            for c, d, fin in ((h, dh, g == "droite"), (g, dg, h == "bas")):     # coin laissé tel quel :
-                if d:                                                           # fondu vers le bord brut
-                    r = np.linspace(0, 1, 300, dtype=np.float32)
-                    r = r * r * (3 - 2 * r)
-                    z = slice(d[1] - 299, d[1] + 1) if fin else slice(d[1], d[1] + 300)
-                    r = r[::-1] if fin else r
-                    cotes[c][z] = r * cotes[c][z] + (1 - r) * brut[c][z]
-
-
-def _arrondir(brut, cotes, h, g, dh, dg, W: int, H: int) -> bool:
-    """Coin de couverture : l'arc de cercle tangent aux deux côtés lissés, au rayon le plus proche du vrai
-    coin sans le dépasser de plus de COUV_DEHORS."""
-    (ph, bh), (pg, bg) = dh, dg
-    xs = np.arange(0, bh) if g == "gauche" else np.arange(bh + 1, W)
-    ys = np.arange(0, bg) if h == "haut" else np.arange(bg + 1, H)
-    lh = lambda x: np.polyval(ph, x)                # hauteur du côté h en x
-    lg = lambda y: np.polyval(pg, y)
-    cx, cy = float(lg(ys[len(ys) - 1] if h == "haut" else ys[0])), float(lh(xs[-1] if g == "gauche" else xs[0]))
-    for _ in range(5):                              # intersection des deux côtés (u, w)
-        x = cx if g == "gauche" else W - 1 - cx
-        cy = float(lh(x))
-        y = cy if h == "haut" else H - 1 - cy
-        cx = float(lg(y))
-    u = np.arange(0, COUV_COIN, 2, dtype=np.float32)
-    xu = np.rint((cx + u) if g == "gauche" else (W - 1 - cx - u)).astype(int)
-    yu = np.rint((cy + u) if h == "haut" else (H - 1 - cy - u)).astype(int)
-    if xu.min() < 0 or xu.max() >= W or yu.min() < 0 or yu.max() >= H:
-        return False
-    P = np.concatenate([np.stack([u, brut[h][xu] - lh(xu)], 1), np.stack([brut[g][yu] - lg(yu), u], 1)])
-    P = P[(P.min(1) > -15) & (P.max(1) < COUV_COIN)]
-    if len(P) < 60:
-        return False
-    def ecart(r):                                   # > 0 : le vrai bord est en dehors de l'arc
-        d = r - np.hypot(np.maximum(r - P[:, 0], 0), np.maximum(r - P[:, 1], 0))
-        return -np.where((P[:, 0] < r) & (P[:, 1] < r), d, np.minimum(P[:, 0], P[:, 1]))
-    rayons = np.arange(100, 216, 2.0)           # 4 à 9 mm : les coins de ces carnets
-    E = [ecart(r) for r in rayons]
-    cout = [np.maximum(0, e).mean() * 2 + np.maximum(0, -e - COUV_RETRAIT).mean()
-            + 4 * np.maximum(0, -e - COUV_DEHORS - COUV_RETRAIT).mean() for e in E]   # rogner coûte le plus
-    i = int(np.argmin(cout))
-    if np.percentile(np.abs(E[i]), 90) > 14:        # pas un coin arrondi : on garde le bord suivi
-        return False
-    r = float(rayons[i])
-    arc = lambda t: np.where(t < r, r - np.sqrt(np.maximum(0, r * r - (r - np.clip(t, 0, r)) ** 2)), 0)
-    tx = (xs - cx) if g == "gauche" else (W - 1 - cx - xs)
-    ty = (ys - cy) if h == "haut" else (H - 1 - cy - ys)
-    cotes[h][xs] = np.where(tx < 0, lh(xs) + r, lh(xs) + arc(tx))
-    cotes[g][ys] = np.where(ty < 0, lg(ys) + r, lg(ys) + arc(ty))
-    return True
+            sens = lambda v, f: v[::-1] if f else v
+            r = None
+            if (h, fh) in coins and (g, fg) in coins and not any(
+                    (z > len(brut[c]) - 700 if f else a < 700) for c, f in ((h, fh), (g, fg))
+                    for a, z, *_ in mains.get(c) or ()):
+                r = _coin_de_toile(img, sens(brut[h], fh), sens(brut[g], fg), h, g)
+            for c, f, k in ((h, fh, 0), (g, fg, 1)):
+                if (c, f) not in coins:
+                    continue
+                s, b = sens(cotes[c], f), sens(brut[c], f)
+                if r is not None:                                                # raccord coin / côté sur 60 px
+                    u, l = r[k] - BORD_RETRAIT_PX, len(r[k])
+                    t = np.linspace(0, 1, 60, dtype=np.float32)
+                    s[:l - 60] = u[:-60]
+                    s[l - 60:l] = t * s[l - 60:l] + (1 - t) * u[-60:]
+                else:                                                            # coin laissé tel quel
+                    d = coins[c, f] if not f else len(b) - coins[c, f]
+                    t = np.linspace(0, 1, 200, dtype=np.float32)
+                    s[d:d + 200] = t * s[d:d + 200] + (1 - t) * b[d:d + 200]
 
 
 def contour(img: np.ndarray, taille: tuple[int, int] | None = None, exact: bool = True) -> Contour | None:
@@ -627,7 +679,7 @@ def contour(img: np.ndarray, taille: tuple[int, int] | None = None, exact: bool 
     if exact and taille is None:
         for c, v in cotes.items():
             cotes[c], mains[c] = _suivre(img, c, v, 1.0)
-        _lisser_couverture(img, cotes)
+        _epouser_couverture(img, cotes, mains)
     else:                                            # sur l'image réduite, reporté au scan complet
         q = W / w
         for c, v in cotes.items():

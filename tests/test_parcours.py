@@ -582,24 +582,50 @@ def _scan_couverture(vague, rayon=150, l=40):
     return scan, (x0, y0, y1)
 
 
-def test_couverture_gondolee_lissee():
-    """La toile d'une couverture fait des vagues de quelques px : son bord est droit, son coin régulier, et
-    la couverture garde toute son épaisseur."""
+def _bord_visible(c, cote):
+    """La ligne où la découpe est à moitié transparente, depuis le haut ou la gauche."""
+    from app import detourage
+    return getattr(c, cote) + detourage.BORD_RETRAIT_PX * (-1 if cote in ("bas", "droite") else 1)
+
+
+def test_couverture_suivie_au_bord_reel():
+    """La découpe d'une couverture passe sur le vrai bord de la toile, sans rien rogner, gondolages compris."""
     import numpy as np
     from app import detourage
     scan, (x0, y0, y1) = _scan_couverture(4)
     c = detourage.contour(scan)
-    for v, vrai in ((c.haut[900:3600], y0), (c.bas[900:3600], y1), (c.gauche[600:1600], x0)):
-        droite = np.polyval(np.polyfit(np.arange(len(v)), v, 1), np.arange(len(v)))
-        assert np.abs(v - droite).max() < 1.5 and abs(np.median(v) - vrai) < 5
-    t = np.arange(0, 140)                                   # l'arc : jamais rogné, courbure sans à-coup
-    vrai = y0 + 150 - np.sqrt(150 ** 2 - (150 - t) ** 2)
-    arc = c.haut[x0 + t]
-    assert np.abs(arc - vrai)[20:].max() < 12 and (np.diff(arc[5:]) <= 0.01).all()
+    onde = 4 * np.sin(np.arange(4000) / 45)
+    for v, vrai, i in ((_bord_visible(c, "haut"), y0 + onde, np.arange(900, 3400)),
+                       (_bord_visible(c, "bas"), y1 - onde, np.arange(900, 3400)),
+                       (_bord_visible(c, "gauche"), x0 + onde, np.arange(600, 1600))):
+        assert np.abs(v[i] - vrai[i]).max() < 1.8 and abs(np.mean(v[i] - vrai[i])) < 1
+    scan, _ = _scan_couverture(0)
+    t = np.arange(8, 140)                                   # l'arrondi
+    arc = _bord_visible(detourage.contour(scan), "haut")[x0 + t]
+    assert np.abs(arc - (y0 + 150 - np.sqrt(150 ** 2 - (150 - t) ** 2))).max() < 3
+
+
+def test_couverture_poussiere_et_plis():
+    """Une poussière collée sous la toile ne fait pas de bosse, un pli sombre de l'arrondi pas de fente."""
+    import numpy as np
+    from app import detourage
+    scan, (x0, y0, y1) = _scan_couverture(0)
+    net = detourage.contour(scan)
+    sale = scan.copy()
+    sale[y1:y1 + 11, 2000:2014] = 40
+    for k in (60, 100):                                     # plis en biais, jusqu'au papier
+        for i in range(60):
+            x, y = x0 + i, y0 + k + i // 2
+            zone = sale[y:y + 12, x]
+            zone[zone[:, 0] == 45] = 6
+    c = detourage.contour(sale)
+    assert np.abs(c.bas[1900:2100] - net.bas[1900:2100]).max() < 1
+    assert np.abs(c.haut[x0 + 10:x0 + 400] - net.haut[x0 + 10:x0 + 400]).max() < 5
+    assert np.abs(c.gauche[y0 + 10:y0 + 400] - net.gauche[y0 + 10:y0 + 400]).max() < 5
 
 
 def test_bord_de_papier_pas_lisse():
-    """Seule une couverture est lissée : le bord d'un papier qui ondule est suivi au plus près."""
+    """Hors couverture, rien ne change : le bord d'un papier qui ondule est suivi au plus près."""
     import numpy as np
     from app import detourage
     W, H = 4000, 2400
@@ -831,7 +857,7 @@ def test_peinture_brun_gris_au_bord_gardee():
     scan[300:1900, 100:3500] = papier
     c = detourage.contour(scan)
     assert c is not None
-    assert np.abs(c.haut[500:2300] - 300).max() < 4
+    assert np.abs(_bord_visible(c, "haut")[500:2300] - 300).max() < 4
 
 
 def test_vert_olive_au_bord_d_une_couverture_garde():
