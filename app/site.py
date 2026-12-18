@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from . import config, db, rangement
@@ -234,11 +234,56 @@ def preparer(o: dict) -> dict:
         return d
 
 
+# Préparation en tâche de fond : sur un long leporello elle prend plusieurs minutes (Pi de 1 Go),
+# plus que ce qu'une requête du site peut attendre. Le site redemande jusqu'à avoir 200.
+ATTENTE = 20.0          # secondes d'attente avant de répondre « en préparation » (202)
+_fond: dict = {}        # oid -> "en cours" | ("erreur", texte) | description prête
+_verrou_fond = threading.Lock()
+
+
+def _cle_source(o: dict) -> str:
+    st = _original(o).stat()
+    return f"{_original(o).name}|{st.st_size}|{int(st.st_mtime)}"
+
+
+def _tout_preparer(o: dict) -> None:
+    try:
+        d = preparer(o)
+        r = dict(d, original=dict(d["original"], empreinte=_empreinte(_original(o))))
+    except Exception as e:      # rendu au site à sa prochaine demande
+        log.exception("Préparation des images du site impossible (%s)", o["code"])
+        r = ("erreur", str(e) or e.__class__.__name__)
+    with _verrou_fond:
+        _fond[o["id"]] = r
+
+
 @router.get("/oeuvres/{oid}/images")
 def images(oid: int):
     o = _une(oid)
-    d = preparer(o)
-    return dict(d, original=dict(d["original"], empreinte=_empreinte(_original(o))))
+    cle = _cle_source(o)
+    with _verrou_fond:
+        r = _fond.get(oid)
+        if isinstance(r, dict) and r.get("source") == cle:
+            return r
+        if isinstance(r, tuple):
+            _fond.pop(oid)
+            raise HTTPException(500, f"Préparation des images impossible : {r[1]}")
+        lancer = r != "en cours"
+        if lancer:
+            _fond[oid] = "en cours"
+    if lancer:
+        t = threading.Thread(target=_tout_preparer, args=(o,), daemon=True)
+        t.start()
+        t.join(ATTENTE)          # œuvre ordinaire : prête tout de suite, réponse directe
+    with _verrou_fond:
+        r = _fond.get(oid)
+    if isinstance(r, dict):
+        return r
+    if isinstance(r, tuple):
+        with _verrou_fond:
+            _fond.pop(oid, None)
+        raise HTTPException(500, f"Préparation des images impossible : {r[1]}")
+    return JSONResponse({"preparation": True}, status_code=202)
 
 
 @router.get("/oeuvres/{oid}/images/{nom}")

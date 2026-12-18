@@ -147,3 +147,23 @@ def test_version_change_quand_un_nom_change(client):
     sid = client.get("/api/referentiel").json()["series"][0]["id"]
     assert client.put(f"/site/referentiel/series/{sid}", headers=CLE, json={"nom": "Autre nom"}).status_code == 200
     assert client.get("/api/version").json()["version"] != v2
+
+
+def test_images_longues_preparees_en_fond(client, monkeypatch):
+    from app import site
+    o = oeuvre_validee(client)
+    vrai = site.preparer
+    def lent(x):
+        time.sleep(1.5)
+        return vrai(x)
+    monkeypatch.setattr(site, "preparer", lent)
+    monkeypatch.setattr(site, "ATTENTE", 0.1)
+    r = client.get(f"/site/oeuvres/{o['id']}/images", headers=CLE)
+    assert r.status_code == 202 and r.json() == {"preparation": True}
+    assert client.get(f"/site/oeuvres/{o['id']}/images", headers=CLE).status_code == 202   # une seule préparation
+    for _ in range(100):
+        r = client.get(f"/site/oeuvres/{o['id']}/images", headers=CLE)
+        if r.status_code == 200:
+            break
+        time.sleep(0.1)
+    assert r.status_code == 200 and r.json()["images"]["vignette"]["largeur"] == 600
