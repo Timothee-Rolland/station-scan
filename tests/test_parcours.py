@@ -679,6 +679,35 @@ def test_main_contre_la_vitre(bas_main):
     assert np.abs(np.r_[c.droite[400:650], c.droite[1780:1840]] - 3200).max() < 4
 
 
+def test_main_contre_la_vitre_doigts_inclines():
+    """Les doigts dépassent en biais de part et d'autre de la paume collée à la vitre : pas de bande noire au bout."""
+    import cv2
+    import numpy as np
+    from app import detourage
+    W, H = 3600, 2400
+    scan = np.full((H, W, 3), 5, np.uint8)
+    cv2.fillPoly(scan, [np.array([(3150, 540), (W, 820), (W, 1600), (3150, 1835)])], (60, 42, 35))
+    papier = _peinture(3200, 1600); papier[:, -150:] = 240
+    scan[300:1900, :3200] = papier
+    c = detourage.contour(scan)
+    assert c is not None and "droite" in c.visibles
+    assert np.abs(c.droite[350:1850] - 3200).max() < 6
+
+
+@pytest.mark.parametrize("milieu", [True, False])
+def test_main_sombre_contre_la_couverture(milieu):
+    """Une main très sombre, entre la vitre et une couverture toute proche, n'est pas gardée avec elle, et la
+    couverture reste entière jusqu'à son coin."""
+    import numpy as np
+    from app import detourage
+    scan, (x0, y0, y1) = _scan_couverture(0)
+    scan = scan[:, x0 - 52:].copy()
+    a, z = (y0 + 500, y0 + 900) if milieu else (y1 - 480, y1 - 150)
+    scan[a:z, :44] = (28, 15, 10)
+    c = detourage.contour(scan)
+    assert np.abs(c.gauche[a - 100:(z + 100 if milieu else z)] - 52).max() < 8
+
+
 def test_pas_de_detourage_sur_capot_blanc():
     import numpy as np
     from app import detourage
