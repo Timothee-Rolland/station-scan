@@ -328,8 +328,10 @@ def _lieu(c, nom: Optional[str]) -> Optional[str]:
 
 
 def _verifier_pas_publiee(o: dict) -> None:
-    if o.get("site_publiee"):
-        raise HTTPException(409, f"Cette œuvre est publiée sur le site ({o.get('site_id') or 'CRH'}) : "
+    # dès que sa fiche existe sur le site (publiée ou non), c'est le site qui fait foi
+    if o.get("site_id") or o.get("site_publiee"):
+        etat = "publiée" if o.get("site_publiee") else "envoyée"
+        raise HTTPException(409, f"Cette œuvre est {etat} sur le site ({o.get('site_id') or 'CRH'}) : "
                                  "sa fiche se modifie maintenant dans l'atelier du site")
 
 

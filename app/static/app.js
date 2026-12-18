@@ -102,7 +102,7 @@
     var d = document.createElement("div"); d.className = "item";
     d.innerHTML = '<img loading="lazy" alt="">' + "<p><b></b><br><span class='discret'></span></p>";
     d.querySelector("img").src = o.vignette;
-    d.querySelector("b").textContent = o.code;
+    d.querySelector("b").textContent = o.code + (o.site_publiee ? " · en ligne" : o.site_id ? " · sur le site" : "");
     d.querySelector("span").textContent = o.titre || o.serie || "Sans titre";
     d.onclick = function () { montrerOeuvre(o); };
     return d;
@@ -128,11 +128,12 @@
       correction = o; fiche = nouvelleFiche(o); fiche.titre = o.titre || "";
       $("mode-serie").hidden = true; dessinerFiche(); afficher("fiche");
     };
-    // publiée sur le site : sa fiche se modifie là-bas, et revient ici toute seule
-    $("oeuvre-site").hidden = !o.site_publiee;
-    $("oeuvre-site").textContent = "Publiée sur le site" + (o.site_id ? " (" + o.site_id + ")" : "") +
-      " : son nom et sa fiche se modifient dans l'atelier du site.";
-    $("btn-corriger").hidden = !!o.site_publiee;
+    // envoyée sur le site (fiche CRH créée, publiée ou non) : sa fiche se modifie là-bas, et revient ici toute seule
+    var surSite = !!(o.site_id || o.site_publiee);
+    $("oeuvre-site").hidden = !surSite;
+    $("oeuvre-site").textContent = (o.site_publiee ? "Publiée sur le site" : "Envoyée sur le site, pas encore publiée") +
+      (o.site_id ? " (" + o.site_id + ")" : "") + " : son nom et sa fiche se modifient dans l'atelier du site.";
+    $("btn-corriger").hidden = surSite;
     $("btn-voir-dossier").hidden = !o.dossier;
     $("btn-voir-dossier").onclick = function () { ouvrirDossier(o.dossier); };
     $("btn-corbeille").onclick = function () {
@@ -143,7 +144,7 @@
     };
     // leporello : refaire l'assemblage avec le calcul actuel, depuis les scans d'origine
     var r = $("btn-refusion");
-    r.hidden = !(o.nb_parties > 1) || !!o.site_publiee;
+    r.hidden = !(o.nb_parties > 1) || surSite;
     r.disabled = false; r.textContent = "↻ Refaire la fusion";
     r.onclick = function () {
       confirmer("Refaire la fusion des " + o.nb_parties + " scans ? Cela prend plusieurs minutes. " +

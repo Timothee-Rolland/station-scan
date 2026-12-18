@@ -76,7 +76,12 @@ def test_oeuvre_images_et_publication(client):
     assert (d["images"]["vignette"]["largeur"], d["images"]["vignette"]["hauteur"]) == (600, 450)
     assert client.get(f"/site/oeuvres/{o['id']}/images/../catalogue.sqlite", headers=CLE).status_code == 404
 
-    # importée puis publiée sur le site : la fiche est verrouillée sur le Pi
+    # fiche créée sur le site (cachée) : déjà verrouillée sur le Pi
+    client.put(f"/site/oeuvres/{o['id']}", headers=CLE, json={"site_id": "CRH-000042", "publiee": False})
+    r = client.put(f"/api/oeuvres/{o['id']}/fiche", json={"titre": "Autre", "serie_id": o["serie_id"], "annee": 2024, "techniques": o["techniques"]})
+    assert r.status_code == 409 and "envoyée" in r.json()["detail"]
+
+    # puis publiée sur le site
     r = client.put(f"/site/oeuvres/{o['id']}", headers=CLE, json={"site_id": "CRH-000042", "publiee": True})
     assert r.json()["site_id"] == "CRH-000042" and r.json()["publiee"] is True
     fiche = {"titre": "Autre", "serie_id": o["serie_id"], "annee": 2024, "techniques": o["techniques"]}
@@ -97,8 +102,8 @@ def test_oeuvre_images_et_publication(client):
     assert "Nouveau titre" in texte and "Lieu : Bretagne" in texte
     assert "Bretagne" in client.get("/api/referentiel").json()["lieux"]
 
-    # retirée du site : de nouveau modifiable sur le Pi
-    client.put(f"/site/oeuvres/{o['id']}", headers=CLE, json={"site_id": "CRH-000042", "publiee": False})
+    # fiche supprimée sur le site : de nouveau modifiable sur le Pi
+    client.put(f"/site/oeuvres/{o['id']}", headers=CLE, json={"site_id": None, "publiee": False})
     assert client.put(f"/api/oeuvres/{o['id']}/fiche", json=dict(fiche, titre="Encore")).status_code == 200
 
 
