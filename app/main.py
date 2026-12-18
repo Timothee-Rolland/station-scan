@@ -84,17 +84,6 @@ def _archive(o: dict) -> Path:
     return config.ARCHIVE_DIR / (o.get("dossier") or o["code"])
 
 
-def _copier_web(arch: Path, lib: str, base: str, tailles, n: int | None = None) -> None:
-    """Versions web aussi dans le dossier de l'œuvre, sous des noms lisibles : il part tel quel
-    vers le Drive commun. Celles de l'appli (config.WEB_DIR) gardent le code comme nom."""
-    for t in tailles:
-        src = config.WEB_DIR / f"{base}-{t}.webp"
-        if src.exists():
-            dest = rangement.web(arch, lib, t, n)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dest)
-
-
 def _ecrire_fiches(arch: Path, fiche: dict, d: dict) -> None:
     (arch / rangement.FICHE_TXT).write_text(rangement.fiche_texte(d, fiche), encoding="utf-8")
     (arch / rangement.FICHE_JSON).write_text(json.dumps(dict(fiche, metadonnees=d), ensure_ascii=False,
@@ -227,6 +216,18 @@ def _demarrage() -> None:
         _vider_fusions_precedentes()
     except OSError:
         log.exception("Ménage des anciennes fusions impossible")
+    threading.Thread(target=_retirer_versions_web, daemon=True).start()
+
+
+def _retirer_versions_web() -> None:
+    """Les copies « Versions web » des dossiers d'œuvres ne servent plus (le site fait ses images
+    depuis le PNG) : on les retire. Celles de l'appli (config.WEB_DIR) restent."""
+    for d in [*config.ARCHIVE_DIR.glob(f"*/{rangement.WEB}"), *config.ARCHIVE_DIR.glob(f"*/*/{rangement.WEB}")]:
+        try:
+            shutil.rmtree(d)
+            log.info("Retiré : %s", d)
+        except OSError:
+            log.exception("Impossible de retirer %s", d)
 
 
 @asynccontextmanager
@@ -686,7 +687,6 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
             meta = metadonnees.exif(d, p["dpi"], partie), metadonnees.xmp(d, p["dpi"], partie)
             petit = fusion.reduire_partie(brut, 1600)
             imaging.versions_web(petit, config.WEB_DIR, base, (800, imaging.VIGNETTE_PX), *meta)
-            _copier_web(arch, lib, base, (800,), p["numero"])
 
         js = [assemblage._a_l_echelle(assemblage.Jointure(**j), asm["echelle"]) for j in asm["jointures"]]
         tmp = config.DATA_DIR / "tmp" / f"assemblage-{oid}"
@@ -703,7 +703,6 @@ def _ecrire_archive(arch: Path, lib: str, code: str, fiche: dict, parties, o_bru
         d = _finir_detoure(fiche, code, detoure, taille, dpi, petit)
         del petit
         fiche["raccords"] = bilan
-    _copier_web(arch, lib, code, (2000, 800))
     if not fiche.get("validee_le"):
         fiche["validee_le"] = datetime.now().strftime("%Y-%m-%d")
     _ecrire_fiches(arch, fiche, d)
@@ -1011,7 +1010,7 @@ def _corriger(oid: int, f: Correction) -> dict:
     n = len([p for p in o["parties"] if p["etat"] == "pret"])
     web = [f for f in config.WEB_DIR.glob(f"{o['code']}-*.webp") if not f.name.endswith(".tmp.webp")]
     for f in [*arch.glob("*.png"), *arch.glob("*.jpg"), *rangement.trouver_parties(arch).values(),
-              *(arch / rangement.WEB).glob("*.webp"), *web]:
+              *web]:
         num = rangement.numero_partie(f)
         partie = f"partie {num} sur {n}" if num else ""
         dpi = _dpi(f) if f.suffix != ".webp" else o["parties"][0]["dpi"] if o["parties"] else None
