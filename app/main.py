@@ -752,7 +752,8 @@ def refaire_fusion(oid: int):
         o = _oeuvre(c, oid)
         if o["etat"] != "validee":
             raise HTTPException(409, "Seule une œuvre enregistrée peut être refusionnée")
-        _verifier_pas_publiee(o)
+        # permise même si l'œuvre est sur le site : la fiche ne change pas, et le site reprend
+        # tout seul la nouvelle image à sa relève suivante (« source » de /site/oeuvres)
         parties = c.execute("SELECT * FROM parties WHERE oeuvre_id=? AND etat='pret' ORDER BY numero",
                             (oid,)).fetchall()
     if len(parties) < 2:

@@ -87,7 +87,8 @@ def test_oeuvre_images_et_publication(client):
     fiche = {"titre": "Autre", "serie_id": o["serie_id"], "annee": 2024, "techniques": o["techniques"]}
     r = client.put(f"/api/oeuvres/{o['id']}/fiche", json=fiche)
     assert r.status_code == 409 and "CRH-000042" in r.json()["detail"]
-    assert client.post(f"/api/oeuvres/{o['id']}/refaire-fusion").status_code == 409
+    # refaire la fusion reste possible (le site reprendra l'image) : ici une seule page, donc refusé pour ça
+    assert "d'un scan" in client.post(f"/api/oeuvres/{o['id']}/refaire-fusion").json()["detail"]
 
     # le titre changé sur le site est recopié sur le Pi : dossier et Fiche.txt suivent
     r = client.put(f"/site/oeuvres/{o['id']}", headers=CLE, json={
@@ -167,3 +168,15 @@ def test_images_longues_preparees_en_fond(client, monkeypatch):
             break
         time.sleep(0.1)
     assert r.status_code == 200 and r.json()["images"]["vignette"]["largeur"] == 600
+
+
+def test_source_change_quand_l_image_change(client):
+    from app import config, rangement
+    o = oeuvre_validee(client)
+    e = next(x for x in client.get("/site/oeuvres", headers=CLE).json() if x["id"] == o["id"])
+    assert e["source"]
+    arch = config.ARCHIVE_DIR / o["dossier"]
+    f = rangement.trouver_detoure(arch) or rangement.trouver_original(arch)
+    f.write_bytes(f.read_bytes() + b"\0")          # comme une fusion refaite : autre fichier
+    e2 = next(x for x in client.get("/site/oeuvres", headers=CLE).json() if x["id"] == o["id"])
+    assert e2["source"] != e["source"]

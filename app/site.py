@@ -56,7 +56,22 @@ def _fiche(c, r, noms: dict) -> dict:
         "validee_le": r["validee_le"], "modifiee_le": r["modifiee_le"] or r["validee_le"],
         "site_id": r["site_id"], "publiee": bool(r["site_publiee"]),
         "apercu": (config.WEB_DIR / f"{r['code']}-2000.webp").exists(),
+        "source": _source(r),
     }
+
+
+def _source(r) -> Optional[str]:
+    """Signature de l'image pleine définition (nom, taille, date) : change quand la fusion est refaite,
+    et le site recopie alors les images d'une œuvre déjà importée."""
+    try:
+        arch = config.ARCHIVE_DIR / (r["dossier"] or r["code"])
+        f = rangement.trouver_detoure(arch) or rangement.trouver_original(arch)
+        if not f:
+            return None
+        st = f.stat()
+        return f"{f.name}|{st.st_size}|{int(st.st_mtime)}"
+    except OSError:
+        return None
 
 
 def _lire(c, oid: Optional[int] = None) -> list[dict]:
