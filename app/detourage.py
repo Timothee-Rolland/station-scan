@@ -157,7 +157,10 @@ def _main_devant(v: np.ndarray, r: np.ndarray, k: float) -> bool:
         return False
     d, part = _droite_robuste(np.where(np.isin(np.arange(len(r)), libre), r, np.nan), 12 / k)
     x = np.flatnonzero(colle)
-    if part < 0.55 or np.median(d[x]) < 40 / k or d[x].min() < 20 / k or d[x].max() > v.shape[0] - 80 / k:
+    # les doigts inclinés à côté de la partie collée dépassent tous vers le dehors : ils ne comptent pas
+    # contre la droite du bord, seuls les points en retrait la contredisent
+    retrait = part / max(0.01, 1 - float((r[libre] < d[libre] - 12 / k).mean()))
+    if (part < 0.55 and (part < 0.4 or retrait < 0.85)) or np.median(d[x]) < 40 / k or d[x].min() < 20 / k or d[x].max() > v.shape[0] - 80 / k:
         return False
     g = v.max(-1)
     lire = lambda y: g[np.clip(np.rint(y).astype(int), 0, len(g) - 1), x].astype(np.float32)
@@ -333,6 +336,20 @@ def _derriere_la_main(Z, D, e, y0, a: int, z: int, fond: float, k: float, b: int
     return out, net
 
 
+def _apres_le_jour(g: np.ndarray, r: np.ndarray, seuil: float, t: int, k: float) -> np.ndarray:
+    """Par bloc, une main sombre commence à la ligne r : le bord de la première matière après le jour noir qui
+    sépare cette main de la feuille (NaN s'il n'y a pas de jour)."""
+    res = np.full(len(r), np.nan, np.float32)
+    trou = max(1, round(3 / k))
+    fin = g.shape[1] - t - trou
+    for i in np.flatnonzero(np.nan_to_num(r, nan=1e6) < fin):
+        noir = np.convolve(g[i, int(r[i]):fin + trou] < seuil, np.ones(trou), "valid") > trou - 0.5
+        if noir.any():
+            j = int(r[i]) + int(noir.argmax())
+            res[i] = j + _premier(g[i, j:, None] > seuil, t)[0]
+    return res
+
+
 def _suivre(img: np.ndarray, cote: str, courbe: np.ndarray, k: float):
     """Bord exact d'un côté (px de l'image, côté en haut) à partir de la courbe approchée : la première
     matière venue du dehors. Tout ce qui n'est pas le fond noir du scanner est gardé : papier, peinture
@@ -368,7 +385,22 @@ def _suivre(img: np.ndarray, cote: str, courbe: np.ndarray, k: float):
     haut = DEHORS / k
     # les mains : ce qui dépasse loin du bord, avec leurs flancs
     main = np.nan_to_num(r, nan=1e6) < haut - SAILLIE / k
+    sombres = []                                    # mains loin de la vitre, très sombres mais brunes
     q = max(1, round(40 / k / b))
+    if np.isfinite(np.where(main, np.nan, r)).sum() > 10:
+        med = _combler(_mediane(np.where(main, np.nan, r), max(5, round(2400 / k / b)), 8))
+        for a, z in _plages(np.nan_to_num(r, nan=1e6) < med - 10 / k):
+            if not 100 / k < (z - a) * b < 2500 / k or (med[a:z] - r[a:z]).max() < 20 / k:
+                continue
+            c = np.median(np.concatenate([Z[i, int(r[i]) + 1:max(int(r[i]) + 2, int(med[i]) - 1)]
+                                          for i in range(a, z)]), axis=0)
+            if c[1] != np.median(c) or not 12 < c.max() < 45 or abs(float(c[2] - c[0])) < max(7, 0.45 * c.max()):
+                continue
+            apres = _apres_le_jour(g[a:z], r[a:z], seuil, t, k)
+            if (np.abs(apres - med[a:z]) < 60 / k).mean() > 0.85:
+                r[a:z] = e[a:z] = _combler(apres)
+                main[a:z] = False
+                sombres.append((a, z))
     for _ in range(2):                              # petite saillie à flancs raides et couleur de peau
         libre = np.where(main, np.nan, r)
         if np.isfinite(libre).sum() < 10:
@@ -417,7 +449,7 @@ def _suivre(img: np.ndarray, cote: str, courbe: np.ndarray, k: float):
             r[a:z] = e[a:z] = r2[a:z]
     e[main] = np.nan
     D = _contraste(Z, max(2, round(6 / k)))
-    mains = []
+    mains = [(a * b, z * b, 1.0) for a, z in sombres]
     for a, z in _plages(main):
         e[a:z], net = _derriere_la_main(Z, D, e, y0, a, z, fond, k, b)
         mains.append((a * b, z * b, round(net, 2)))
