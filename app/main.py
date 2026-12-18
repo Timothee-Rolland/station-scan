@@ -248,6 +248,19 @@ def sante():
             "heure": datetime.now().isoformat(timespec="seconds")}
 
 
+@app.get("/api/version")
+def version():
+    """Empreinte de ce que l'écran affiche (fiches, séries, techniques, lieux) : l'appli la relit
+    souvent et se met à jour toute seule quand elle change (renommage ici, sur un autre appareil ou depuis le site)."""
+    with db.tx() as c:
+        parts = [tuple(c.execute("SELECT COUNT(*), MAX(id), MAX(modifiee_le), MAX(validee_le), "
+                                 "GROUP_CONCAT(etat), SUM(LENGTH(COALESCE(titre,''))) FROM oeuvres").fetchone())]
+        for t in ("series", "techniques", "lieux"):
+            parts.append(tuple(c.execute(f"SELECT COUNT(*), GROUP_CONCAT(id || ':' || nom, '|') FROM {t}").fetchone()))
+    import hashlib
+    return {"version": hashlib.sha1(repr(parts).encode()).hexdigest()[:16]}
+
+
 @app.get("/api/referentiel")
 def referentiel():
     with db.tx() as c:

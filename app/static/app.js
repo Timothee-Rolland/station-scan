@@ -73,7 +73,9 @@
   // Réponse tardive d'un écran qu'on a quitté (retour, « précédent », autre œuvre) : ignorée.
   function ici(fn) { var g = generation; return function (x) { if (g === generation) return fn(x); }; }
 
+  var silencieux = false;   // mise à jour en place de l'écran ouvert (voir « à jour tout seul »)
   function afficher(nom, sansHistorique) {
+    if (silencieux && !$("ecran-" + nom).hidden) return;
     if ($("ecran-" + nom).hidden) { generation++; clearTimeout(minuteur); }   // on change vraiment d'écran
     ["accueil","catalogue","dossiers","oeuvre","fiche","scan","verif","cadrage","fin"].forEach(function (n) { $("ecran-" + n).hidden = n !== nom; });
     $("titre-ecran").textContent = nom === "fiche" && correction ? "Modifier l'œuvre" : TITRES[nom];
@@ -107,7 +109,9 @@
     d.onclick = function () { montrerOeuvre(o); };
     return d;
   }
+  var oeuvreAffichee = null;
   function montrerOeuvre(o) {
+    oeuvreAffichee = o;
     afficher("oeuvre");
     adresse("/oeuvres/" + o.id + "-" + encodeURIComponent(o.code));
     $("oeuvre-image").src = o.image;
@@ -182,7 +186,7 @@
   function ouvrirDossier(chemin) {
     api("GET", "/api/dossiers?chemin=" + encodeURIComponent(chemin || "")).then(function (r) {
       dossierCourant = r.chemin;
-      if (historique[historique.length - 1] !== "dossiers") afficher("dossiers"); else window.scrollTo(0, 0);
+      if (historique[historique.length - 1] !== "dossiers") afficher("dossiers"); else if (!silencieux) window.scrollTo(0, 0);
       adresse(adresseDossier(r.chemin));
       // dossier d'une œuvre : sa version web (légère) en tête
       var fig = $("dossier-image"), img = fig.querySelector("img");
@@ -664,6 +668,46 @@
     ouvrirDialogue("dlg-confirmer", function (ok) { if (ok) siOui(); });
   }
   function alerte(e) { if (e && e.message && $("hors-ligne").hidden) window.alert(e.message); }
+
+  // ---------- à jour tout seul ----------
+  // Un nom changé ailleurs (autre appareil, ou fiche renommée sur le site) apparaît sans recharger la page :
+  // l'appli relit une petite empreinte toutes les 10 s et, si elle a changé, redessine l'écran ouvert.
+  // Rien ne bouge pendant une saisie ou un scan, ni quand une fenêtre de dialogue est ouverte.
+  var versionVue = null;
+  function ecranOuvert() {
+    var e = ["accueil","catalogue","dossiers","oeuvre","fiche"].filter(function (n) { return !$("ecran-" + n).hidden; });
+    return e[0] || null;
+  }
+  function enPlace(fn) { silencieux = true; try { return fn(); } finally { silencieux = false; } }
+  function rafraichir() {
+    var ecran = ecranOuvert();
+    api("GET", "/api/referentiel").then(function (r) {
+      ref = r;
+      if (ecran === "fiche") { var y = window.scrollY; dessinerFiche(); window.scrollTo(0, y); }
+    }).catch(function () {});
+    if (document.querySelector("dialog[open]")) return;
+    if (ecran === "accueil") chargerAccueil();
+    else if (ecran === "catalogue") chercher();
+    else if (ecran === "dossiers") { var y = window.scrollY; ouvrirDossier(dossierCourant); setTimeout(function () { window.scrollTo(0, y); }, 300); }
+    else if (ecran === "oeuvre" && oeuvreAffichee) {
+      var id = oeuvreAffichee.id;
+      api("GET", "/api/catalogue/" + id).then(ici(function (o) {
+        if (oeuvreAffichee && oeuvreAffichee.id === id && ecranOuvert() === "oeuvre") {
+          var y = window.scrollY; enPlace(function () { montrerOeuvre(o); }); window.scrollTo(0, y);
+        }
+      })).catch(function () {});
+    }
+  }
+  function verifierVersion() {
+    if (document.hidden) return;
+    api("GET", "/api/version").then(function (r) {
+      if (versionVue !== null && r.version !== versionVue) rafraichir();
+      versionVue = r.version;
+    }).catch(function () {});
+  }
+  setInterval(verifierVersion, 10000);
+  verifierVersion();   // empreinte de départ
+  document.addEventListener("visibilitychange", verifierVersion);
 
   // ---------- démarrage ----------
   function demarrer() {

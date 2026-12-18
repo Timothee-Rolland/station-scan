@@ -132,3 +132,18 @@ def test_referentiel(client):
     l = client.put("/site/referentiel/lieux/1", headers=CLE, json={"nom": "Paris"}).json()
     assert l["oeuvres"] == 1 and client.get("/site/oeuvres", headers=CLE).json()[0]["lieu"] == "Paris"
     assert client.put("/site/referentiel/autre/1", headers=CLE, json={"nom": "x"}).status_code == 422
+
+
+def test_version_change_quand_un_nom_change(client):
+    o = oeuvre_validee(client)
+    v1 = client.get("/api/version").json()["version"]
+    assert client.get("/api/version").json()["version"] == v1                       # rien n'a bougé
+    r = client.put(f"/site/oeuvres/{o['id']}", headers=CLE, json={
+        "site_id": "CRH-000042", "publiee": True,
+        "fiche": {"titre": "Renommée sur le site", "serie_id": o["serie_id"], "annee": 2024, "techniques": o["techniques"]}})
+    assert r.status_code == 200, r.text
+    v2 = client.get("/api/version").json()["version"]
+    assert v2 != v1
+    sid = client.get("/api/referentiel").json()["series"][0]["id"]
+    assert client.put(f"/site/referentiel/series/{sid}", headers=CLE, json={"nom": "Autre nom"}).status_code == 200
+    assert client.get("/api/version").json()["version"] != v2
