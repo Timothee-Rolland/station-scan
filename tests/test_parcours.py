@@ -195,8 +195,7 @@ def test_assemblage_leporello(client, tmp_path):
         assert abs(im.width - 3000) < 15, im.size
     assert not list(arch.glob("*.jpg")) and not (arch / "Scans partiels").exists()      # pas de JPEG
     assert client.get(f"/api/parties/{v['parties'][1]['id']}/zone?x0=0.4&y0=0.4&x1=0.6&y1=0.6").status_code == 200
-    assert (arch / "Versions web" / f"{lib} - 800 px.webp").exists()
-    assert (arch / "Versions web" / f"{lib} - partie 2 - 800 px.webp").exists()
+    assert not (arch / "Versions web").exists()                         # plus de copies web dans les archives
     origines = sorted((arch / "Scans d'origine").iterdir())        # fichiers du scanner, intacts
     assert [f.name for f in origines] == [f"{lib} - scan d'origine {i}.jpg" for i in (1, 2, 3)]
     assert origines[0].read_bytes() == (tmp_path / "p0.jpg").read_bytes()
@@ -250,13 +249,13 @@ def test_assemblage_leporello(client, tmp_path):
     assert [f.read_bytes() for f in sorted((arch / "Scans d'origine").iterdir())] == \
         [(tmp_path / f"p{i}.jpg").read_bytes() for i in range(3)]                        # contenu intact
     assert lire(arch / f"{lib}.png")[0] == maitre
-    fichiers = [arch / f"{lib}.png", *(arch / "Versions web").iterdir(), *web.glob(f"{v['code']}-*.webp")]
-    assert len(fichiers) == 1 + 5 + 9
+    fichiers = [arch / f"{lib}.png", *web.glob(f"{v['code']}-*.webp")]
+    assert len(fichiers) == 1 + 9
     for f in fichiers:
         _, x, date = lire(f)
         assert "Bords de Loire" in x and "Carnets" in x and "Aquarelle" in x and "2022" in x, f
         assert date == "2024:03:05 10:11:12"                                             # date du scan gardée
-    assert "partie 2 sur 3" in lire(arch / "Versions web" / f"{lib} - partie 2 - 800 px.webp")[1]
+    assert "partie 2 sur 3" in lire(web / f"{v['code']}-p2-800.webp")[1]
     assert {f.name: lire(f)[0] for f in web.glob(f"{v['code']}-*.webp")} == avant
     # retirer la série : elle ne reste nulle part
     assert client.put(f"/api/oeuvres/{v['id']}/fiche", json=dict(corps, serie_id=None)).status_code == 200
@@ -274,8 +273,7 @@ def test_premiere_disposition_des_archives(tmp_path):
     rangement.moderniser(tmp_path, code)
     rangement.renommer(tmp_path, code, "Essai (C)")
     assert sorted(str(f.relative_to(tmp_path)) for f in tmp_path.rglob("*") if f.is_file()) == sorted([
-        "Essai (C).jpg", ".fiche.json", "Scans partiels/Essai (C) - partie 1.jpg", "Scans partiels/Essai (C) - partie 10.jpg",
-        "Versions web/Essai (C) - 2000 px.webp", "Versions web/Essai (C) - partie 10 - 800 px.webp"])
+        "Essai (C).jpg", ".fiche.json", "Scans partiels/Essai (C) - partie 1.jpg", "Scans partiels/Essai (C) - partie 10.jpg"])
     assert sorted(rangement.trouver_parties(tmp_path)) == [1, 10]
 
 
@@ -328,7 +326,6 @@ def test_correction_apres_validation(client, tmp_path):
     assert not original.parent.exists() and not original.parent.parent.exists()   # dossier déplacé
     lib = f"Bon titre - 2021 ({v['code']})"
     original = tmp_path / "archives" / "Marées" / lib / f"{lib}.jpg"
-    assert (original.parent / "Versions web" / f"{lib} - 2000 px.webp").exists()
     assert "Bon titre" in (original.parent / "Fiche.txt").read_text()
     assert (tmp_path / "drive-deplacements.tsv").read_text().strip().endswith(f"Marées/{lib}")
     with Image.open(original) as im:
@@ -389,7 +386,7 @@ def test_dossiers_des_archives(client, tmp_path):
         assert rep.status_code == 200 and "app.js" in rep.text, adresse      # chaque écran a son adresse
     noms = [f["nom"] for f in dans["fichiers"]]
     assert "Fiche.txt" in noms and not any(n.startswith(".") for n in noms)
-    assert {x["nom"] for x in dans["dossiers"]} >= {"Scans d'origine", "Versions web"}
+    assert {x["nom"] for x in dans["dossiers"]} >= {"Scans d'origine"}
     for f in dans["fichiers"]:
         assert client.get(f["url"]).status_code == 200
         if f["vignette"]:
@@ -399,10 +396,11 @@ def test_dossiers_des_archives(client, tmp_path):
     assert client.get("/api/dossiers?chemin=../..").status_code == 404           # pas de sortie des archives
     cache = tmp_path / "archives" / "Sans série" / ".en-cours-x"; cache.mkdir()
     assert client.get("/api/dossiers", params={"chemin": "Sans série/.en-cours-x"}).status_code == 404
-    pv = tmp_path / "archives" / "Sans série" / d["nom"] / "Versions web"
+    pv = tmp_path / "archives" / "Sans série" / d["nom"] / "Pages"
+    pv.mkdir()
     for n in (10, 2, 1):
         (pv / f"x - partie {n} - 800 px.webp").write_bytes(b"")
-    noms = [f["nom"] for f in client.get("/api/dossiers", params={"chemin": d["chemin"] + "/Versions web"}).json()["fichiers"]]
+    noms = [f["nom"] for f in client.get("/api/dossiers", params={"chemin": d["chemin"] + "/Pages"}).json()["fichiers"]]
     assert [n for n in noms if n.startswith("x - ")] == [f"x - partie {n} - 800 px.webp" for n in (1, 2, 10)]
     assert client.get("/api/dossiers/vignette?chemin=../db.sqlite").status_code == 404
 
@@ -1031,3 +1029,13 @@ def test_oeuvre_a_la_corbeille(client, tmp_path):
     o2 = client.post("/api/oeuvres", json={"format": "a3", "titre": "Autre", "annee": 2020}).json()
     client.post(f"/api/oeuvres/{o2['id']}/scanner"); attendre(client, o2["id"])
     assert valider(client, o2["id"])["code"] != v["code"]
+
+
+def test_versions_web_retirees_des_archives(tmp_path, monkeypatch):
+    from app import config, main
+    monkeypatch.setattr(config, "ARCHIVE_DIR", tmp_path)
+    vw = tmp_path / "Série" / "Œuvre (A)" / "Versions web"; vw.mkdir(parents=True)
+    (vw / "Œuvre (A) - 2000 px.webp").write_bytes(b"x")
+    (vw.parent / "Œuvre (A).png").write_bytes(b"x")
+    main._retirer_versions_web()
+    assert not vw.exists() and (vw.parent / "Œuvre (A).png").exists()

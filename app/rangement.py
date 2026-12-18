@@ -6,7 +6,6 @@
           Recto n°1 - novembre 2023 (A-INC-23-001).png     ← l'original détouré, fond transparent
           Fiche.txt                                          ← lisible d'un double-clic
           Scans d'origine/…                                  ← fichiers du scanner, intacts
-          Versions web/…  - 2000 px.webp
           .fiche.json                                        ← pour les programmes (caché)
 
 Sans détourage possible (capot blanc), l'original est un JPEG recadré au lieu du PNG. Les archives plus
@@ -18,6 +17,7 @@ Quand la fiche est corrigée, dossier et fichiers sont renommés (voir renommer)
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 
 from . import metadonnees
@@ -93,8 +93,9 @@ def numero_partie(f: Path) -> int | None:
 
 def moderniser(arch: Path, code: str) -> None:
     """Toute première disposition des archives (CODE.jpg, parties/, web/, fiche.json) → l'actuelle."""
-    for ancien, nouveau, motif, nom in (("parties", PARTIES, r"-p(\d+)\.jpg$", r" - partie \1.jpg"),
-                                        ("web", WEB, r"(?:-p(\d+))?-(\d+)\.webp$", None)):
+    if (arch / "web").is_dir():                      # anciennes versions web : plus gardées dans les archives
+        shutil.rmtree(arch / "web")
+    for ancien, nouveau, motif, nom in (("parties", PARTIES, r"-p(\d+)\.jpg$", r" - partie \1.jpg"),):
         if not (arch / ancien).is_dir():
             continue
         (arch / nouveau).mkdir(exist_ok=True)
