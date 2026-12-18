@@ -148,11 +148,12 @@
     };
     // leporello : refaire l'assemblage avec le calcul actuel, depuis les scans d'origine
     var r = $("btn-refusion");
-    r.hidden = !(o.nb_parties > 1) || surSite;
+    r.hidden = !(o.nb_parties > 1);
     r.disabled = false; r.textContent = "↻ Refaire la fusion";
     r.onclick = function () {
       confirmer("Refaire la fusion des " + o.nb_parties + " scans ? Cela prend plusieurs minutes. " +
-                "La nouvelle remplace l'ancienne, avec la même fiche ; les scans d'origine ne bougent pas.", function () {
+                "La nouvelle remplace l'ancienne, avec la même fiche ; les scans d'origine ne bougent pas." +
+                (surSite ? " Le site reprendra la nouvelle image tout seul (dans les 10 minutes après la fin)." : ""), function () {
         r.disabled = true; r.textContent = "Fusion…";
         var g = generation;
         function suivre(x) {
