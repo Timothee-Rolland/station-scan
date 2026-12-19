@@ -129,6 +129,8 @@ def init() -> None:
             c.execute("ALTER TABLE oeuvres ADD COLUMN site_id TEXT")
         if "site_publiee" not in cols:   # publiée sur le site : la fiche ne se modifie plus que là-bas
             c.execute("ALTER TABLE oeuvres ADD COLUMN site_publiee INTEGER NOT NULL DEFAULT 0")
+        if "verso_de" not in cols:       # verso d'une œuvre peinte des deux côtés : numéro de son recto
+            c.execute("ALTER TABLE oeuvres ADD COLUMN verso_de INTEGER REFERENCES oeuvres(id)")
         if "modifiee_le" not in cols:    # dernière correction de la fiche (relève du site)
             c.execute("ALTER TABLE oeuvres ADD COLUMN modifiee_le TEXT")
         if c.execute("SELECT COUNT(*) FROM techniques").fetchone()[0] == 0:
