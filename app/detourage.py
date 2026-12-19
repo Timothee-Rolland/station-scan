@@ -508,6 +508,8 @@ COUV_PLI = 25            # px : un creux plus étroit, le long d'un côté, est 
 COUV_PLI_COIN = 121      # px : disque qui ferme les plis sombres de l'arrondi
 COUV_CREUX = 8           # px : profondeur comblée au plus, dans l'arrondi, là où il est en creux
 COUV_ECART = 14          # px : au plus en dehors du bord suivi (au-delà : reflet, doigt)
+COUV_DROIT = 6           # px : le bout du carnet est droit ; un bord suivi plus loin que cela est une main ou une encoche
+COUV_PEAU = 10           # écart entre couleurs au-delà duquel ce qui touche la toile au-dehors est une main
 
 
 def _gauss(v: np.ndarray, s: float) -> np.ndarray:
@@ -574,9 +576,92 @@ def _premier_passage(m: np.ndarray) -> np.ndarray:
     return r
 
 
-def _coin_de_toile(img: np.ndarray, qh: np.ndarray, qg: np.ndarray, h: str, g: str):
+def _dresser_bout(v: np.ndarray, q: np.ndarray, a0: float, z0: float) -> list[tuple[int, int]]:
+    """Le bout du carnet (petit côté de la couverture) est droit d'un coin à l'autre. Là où le bord suivi s'en
+    écarte (main posée contre la toile, encoche), il est ramené sur ce bord droit, en rejoignant en douceur le
+    bord suivi de part et d'autre. `q` est modifié sur place ; renvoie les passages repris, [] si ce côté n'est
+    pas une couverture."""
+    a, z = int(a0) + COUV_COIN - 60, int(z0) - COUV_COIN + 60
+    if z - a < COUV_MIN:
+        return []
+    x = np.arange(len(q) // 8) * 8 + 4
+    sur = _couverture(v, q) & (x >= a) & (x < z)
+    if sur.sum() < 0.4 * (z - a) / 8:
+        return []
+    d, _ = _droite_robuste(np.where(sur, q[x], np.nan), COUV_DROIT)
+    ecart = q[x] - d
+    for tol in (2 * COUV_DROIT, COUV_DROIT, COUV_DROIT):          # puis une très légère courbure
+        bon = sur & (np.abs(ecart) < tol)
+        if bon.sum() < 0.3 * (z - a) / 8 or np.ptp(x[bon]) < 0.5 * (z - a):
+            return []
+        P = np.polyfit(x[bon] - a, q[x[bon]], 2)
+        ecart = q[x] - np.polyval(P, x - a)
+    y = np.arange(len(q))
+    droit = np.polyval(P, y - a).astype(np.float32)
+    if _couverture(v, droit)[(x >= a) & (x < z)].mean() < 0.7:     # la toile doit y être presque partout
+        return []
+    ecart = q - droit
+    faux = (np.abs(ecart) > COUV_DROIT) & (y >= a) & (y < z)
+    faux = _dilater(faux, 40)
+    # vers les coins, la toile s'arrondit vers le dedans : seul ce qui dépasse au-dehors est repris
+    coin = ((y < a) & (y >= a0)) | ((y >= z) & (y <= z0))
+    faux |= coin & _dilater(coin & (ecart < -COUV_DROIT), 40)
+    if not faux.any() or faux[a:z].mean() > 0.6:
+        return []
+    bon = np.flatnonzero(~faux & (y >= a) & (y < z))
+    q[faux] = droit[faux] + np.interp(y[faux], bon, _gauss(ecart[bon], 8))
+    return _plages(faux)
+
+
+def _combler_bout(q: np.ndarray, m: int) -> None:
+    """Là où la couverture finit contre les pages (bloc de bord m), ses plis sombres creusent des encoches dans
+    l'arrondi : une encoche plus étroite que COUV_PLI_COIN est comblée, jamais rien n'est rogné."""
+    import cv2
+    a, z = max(0, m - 400), min(len(q), m + 600)
+    if z - a < 4 * COUV_PLI_COIN:
+        return
+    u = q[a:z].astype(np.float32)
+    o = cv2.morphologyEx(u[None], cv2.MORPH_OPEN, np.ones((1, COUV_PLI_COIN), np.uint8))[0]
+    creux = _dilater(u - o > COUV_DROIT, 20)
+    bord = COUV_PLI_COIN
+    creux[:bord] = creux[-bord:] = False
+    for d, f in _plages(creux):
+        d, f = max(0, d - 10), min(len(u), f + 10)
+        corde = np.interp(np.arange(d, f), [d, f - 1], [u[d], u[f - 1]])
+        u[d:f] = np.minimum(u[d:f], np.maximum(corde, o[d:f]))
+    q[a:z] = u
+
+
+def _bouts_colles(img: np.ndarray, cotes: dict) -> dict:
+    """Petits côtés non vus parce que la couverture va jusqu'au bord de la vitre : son bord est pris là."""
+    if "haut" not in cotes or "bas" not in cotes:
+        return {}
+    H = img.shape[0]
+    a, z = int(np.median(cotes["haut"])) + COUV_COIN, H - int(np.median(cotes["bas"])) - COUV_COIN
+    res = {}
+    for c in ("gauche", "droite"):
+        if c not in cotes and z - a > COUV_MIN:
+            toile = _couverture(_vue(img, c), np.full(H, IGNORE + 8, np.float32))
+            if toile[a // 8:z // 8].mean() > 0.6:
+                res[c] = np.full(H, IGNORE, np.float32)
+    return res
+
+
+def _sans_la_main(bgr: np.ndarray, m: np.ndarray, hors: np.ndarray) -> np.ndarray:
+    """Retire de la matière `m` ce qui est teinté et touche la toile par le dehors : une main. La toile,
+    neutre, la sépare toujours du dessin."""
+    import cv2
+    c = cv2.GaussianBlur(np.ascontiguousarray(bgr).astype(np.float32), (0, 0), 1.5)
+    peau = (c.max(-1) - c.min(-1) >= COUV_PEAU).astype(np.uint8)
+    _, lab = cv2.connectedComponents(peau)
+    dehors = np.unique(lab[(hors < -COUV_DROIT) & (peau > 0)])
+    main = np.isin(lab, dehors[dehors > 0]).astype(np.uint8)
+    return m & (cv2.dilate(main, np.ones((3, 3), np.uint8)) == 0)
+
+
+def _coin_de_toile(img: np.ndarray, qh: np.ndarray, qg: np.ndarray, h: str, g: str, main: bool = False):
     """Bord réel d'un coin de couverture : les deux courbes (haut ou bas, gauche ou droite) sur les premiers
-    px, comptées depuis le coin du scan. None si ce n'est pas un coin net."""
+    px, comptées depuis le coin du scan. None si ce n'est pas un coin net. `main` : une main touche ce coin."""
     import cv2
     vue = img[::-1 if h == "bas" else 1, ::-1 if g == "droite" else 1]
     n = int(np.median(qg)) + COUV_COIN, int(np.median(qh)) + COUV_COIN          # largeur, hauteur du carré
@@ -588,11 +673,20 @@ def _coin_de_toile(img: np.ndarray, qh: np.ndarray, qg: np.ndarray, h: str, g: s
     hors = np.minimum(Y - qh[None], X - qg[:, None])                            # < 0 : en dehors du bord suivi
     fond = z[(hors < -30) & (X > IGNORE) & (Y > IGNORE)]
     m = z >= max(COUV_NIVEAU, (float(np.median(fond)) if len(fond) > 500 else 0) + 8)
+    if main:
+        m = _sans_la_main(vue[:n[1], :n[0]], m, hors)
+    m[:, :6], m[:6] = m[:, 6:7], m[6:7]                                         # liseré clair du capteur
     m &= hors > -2 * COUV_ECART
     m |= (Y > n[1] - 20) & (X > n[0] - 20)
-    nb, lab = cv2.connectedComponents(m.astype(np.uint8))
-    m = (lab == lab[-1, -1]).astype(np.uint8)
     disque = lambda d: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d, d))
+    m = m.astype(np.uint8)
+    if main:                                                                    # bord de table, manche : ils ne
+        fin = cv2.erode(m, disque(5))                                           # tiennent à la toile que par un fil
+        fin[-20:, -20:] = 1
+        _, lab = cv2.connectedComponents(fin)
+        m &= cv2.dilate((lab == lab[-1, -1]).astype(np.uint8), disque(9))
+    _, lab = cv2.connectedComponents(m)
+    m = (lab == lab[-1, -1]).astype(np.uint8)
     p = COUV_PLI_COIN
     m = cv2.copyMakeBorder(m, p, p, p, p, cv2.BORDER_REPLICATE)
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, disque(9))                          # fil, poussière fine
@@ -608,10 +702,14 @@ def _coin_de_toile(img: np.ndarray, qh: np.ndarray, qg: np.ndarray, h: str, g: s
     rh, rg = _premier_passage(m), _premier_passage(m.T)
     for r in (rh, rg):
         bon = np.flatnonzero(np.isfinite(r))
-        if len(bon) < COUV_COIN * 0.8:
+        if len(bon) < COUV_COIN * 0.7:
             return None
         r[:bon[0]] = r[bon[0]]                                                  # hors du carnet
         r[:] = _combler(r)
+        if main:
+            np.maximum(r, IGNORE, out=r)                                        # toile jusqu'au bord de la vitre
+    if main and any(np.abs(r[-60:] - q[-60:]).max() > COUV_ECART for r, q in ((rh, qh), (rg, qg))):
+        return None                                                             # main mal séparée de la toile
     return rh, rg
 
 
@@ -619,15 +717,25 @@ def _epouser_couverture(img: np.ndarray, cotes: dict, mains: dict) -> None:
     """Cale la découpe des couvertures sur le bord réel de la toile. `cotes` : courbes mesurées depuis leur
     propre bord du scan ; modifié sur place."""
     H, W = img.shape[:2]
+    mains = {c: list(m) for c, m in mains.items()}
+    for c in ("gauche", "droite"):
+        if c in cotes and "haut" in cotes and "bas" in cotes:
+            mains.setdefault(c, []).extend(_dresser_bout(
+                _vue(img, c), cotes[c], float(np.median(cotes["haut"])), H - 1 - float(np.median(cotes["bas"]))))
     brut = {c: v.copy() for c, v in cotes.items()}
-    coins = {}
+    colles = _bouts_colles(img, cotes)
+    coins = {(c, f): 0 for c in colles for f in (0, 1)}
     for c, q in brut.items():
         n = len(q)
         autres = ("gauche", "droite") if c in ("haut", "bas") else ("haut", "bas")
-        a0 = float(np.median(brut[autres[0]])) if autres[0] in brut else None
-        z0 = n - 1 - float(np.median(brut[autres[1]])) if autres[1] in brut else None
+        a0, z0 = (float(np.median(brut[o])) if o in brut else IGNORE if o in colles else None for o in autres)
+        z0 = None if z0 is None else n - 1 - z0
         v = _vue(img, c)
         m = _mediane(_couverture(v, q).astype(np.float32), 61, 1) > 0.5          # 500 px : poussière, doigt, reflet
+        for a, z in _plages(~m):                                                 # court trou dans l'ombre d'une main
+            if 0 < a and z < len(m) and (z - a) * 8 < 250 and any(
+                    d <= a * 8 and z * 8 <= f for d, f, *_ in mains.get(c) or ()):
+                m[a:z] = True
         for a, z in _plages(m):
             a, z = a * 8, min(n, z * 8)
             coin_a = a0 is not None and a < a0 + 780
@@ -654,6 +762,11 @@ def _epouser_couverture(img: np.ndarray, cotes: dict, mains: dict) -> None:
                 coins[c, 0] = i
             if coin_z:
                 coins[c, 1] = j
+        if c in ("haut", "bas") and ((c, 0) in coins) != ((c, 1) in coins):      # la couverture finit en route
+            plages = [p for p in _plages(m) if (p[1] - p[0]) * 8 >= COUV_MIN]
+            if plages:
+                _combler_bout(cotes[c], 8 * (plages[-1][1] if (c, 0) in coins else plages[0][0]))
+    brut.update(colles)
     for h in ("haut", "bas"):
         for g in ("gauche", "droite"):
             fh, fg = int(g == "droite"), int(h == "bas")
@@ -661,12 +774,12 @@ def _epouser_couverture(img: np.ndarray, cotes: dict, mains: dict) -> None:
                 continue
             sens = lambda v, f: v[::-1] if f else v
             r = None
-            if (h, fh) in coins and (g, fg) in coins and not any(
-                    (z > len(brut[c]) - 700 if f else a < 700) for c, f in ((h, fh), (g, fg))
-                    for a, z, *_ in mains.get(c) or ()):
-                r = _coin_de_toile(img, sens(brut[h], fh), sens(brut[g], fg), h, g)
+            if (h, fh) in coins and (g, fg) in coins:
+                main = any((z > len(brut[c]) - 700 if f else a < 700) for c, f in ((h, fh), (g, fg))
+                           for a, z, *_ in mains.get(c) or ())
+                r = _coin_de_toile(img, sens(brut[h], fh), sens(brut[g], fg), h, g, main)
             for c, f, k in ((h, fh, 0), (g, fg, 1)):
-                if (c, f) not in coins:
+                if (c, f) not in coins or c in colles:
                     continue
                 s, b = sens(cotes[c], f), sens(brut[c], f)
                 if r is not None:                                                # raccord coin / côté sur 60 px

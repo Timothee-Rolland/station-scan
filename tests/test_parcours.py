@@ -706,6 +706,50 @@ def test_main_sombre_contre_la_couverture(milieu):
     assert np.abs(c.gauche[a - 100:(z + 100 if milieu else z)] - 52).max() < 8
 
 
+def test_main_sur_le_coin_de_la_couverture():
+    """Une main posée sur l'arrondi du carnet ne remplit pas le coin : la découpe suit la toile."""
+    import numpy as np
+    from app import detourage
+    scan, (x0, y0, y1) = _scan_couverture(0)
+    net = detourage.contour(scan)
+    avec = scan.copy()
+    Y, X = np.mgrid[:scan.shape[0], :scan.shape[1]]
+    ombre = 6                                               # un filet noir sépare toujours la main de la toile
+    toile = np.zeros(scan.shape[:2], bool)
+    toile[ombre:, :] |= scan[:-ombre, :, 0] > 20
+    toile[:, :-ombre] |= scan[:, ombre:, 0] > 20
+    toile |= scan[..., 0] > 20
+    avec[(Y > y1 - 110) & (X > x0 - 200) & (X < x0 + 1200) & ~toile] = (40, 60, 90)
+    c = detourage.contour(avec)
+    assert np.abs(c.bas[x0 + 15:x0 + 400] - net.bas[x0 + 15:x0 + 400]).max() < 8
+    assert np.abs(c.gauche[y1 - 600:y1 - 15] - net.gauche[y1 - 600:y1 - 15]).max() < 8
+
+
+def test_couverture_jusqu_au_bord_de_la_vitre():
+    """Le carnet posé contre le bord de la vitre : son petit côté n'est pas vu, ses coins restent arrondis."""
+    import numpy as np
+    from app import detourage
+    scan, (x0, y0, y1) = _scan_couverture(0)
+    net = detourage.contour(scan)
+    coupe = x0 + 2
+    c = detourage.contour(scan[:, coupe:].copy())
+    assert "gauche" not in c.visibles
+    for cote in ("haut", "bas"):
+        assert np.abs(getattr(c, cote)[40:2500] - getattr(net, cote)[coupe + 40:coupe + 2500]).max() < 4
+
+
+def test_encoche_au_bout_de_la_couverture():
+    """Un pli sombre creuse l'arrondi là où la couverture finit contre les pages : il est comblé."""
+    import numpy as np
+    from app import detourage
+    q = np.full(4000, 260., "float32")
+    q[1950:2000], q[2000:] = 270, 310
+    net = q.copy()
+    q[1900:1950] = 295
+    detourage._combler_bout(q, 1900)
+    assert np.abs(q - net).max() <= 10
+
+
 def test_pas_de_detourage_sur_capot_blanc():
     import numpy as np
     from app import detourage
