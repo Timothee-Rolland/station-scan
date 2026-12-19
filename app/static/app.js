@@ -36,6 +36,7 @@
 
   // ---------- navigation ----------
   var correction = null;   // œuvre enregistrée dont on corrige la fiche
+  var versoDe = null;      // œuvre enregistrée dont on va scanner le verso
   var TITRES = { dossiers: "Dossiers", catalogue: "Toutes les œuvres", oeuvre: "Œuvre", accueil: "Atelier", fiche: "Nouvelle œuvre", scan: "Scanner", verif: "Vérifier le scan", cadrage: "Ajuster le cadrage", fin: "C'est enregistré" };
   // ---------- adresses : chaque écran consultable a la sienne (recharger, « précédent », lien gardé) ----------
   var remplacerAdresse = false;   // vrai quand on rejoue l'adresse du navigateur : ne pas l'empiler
@@ -128,8 +129,9 @@
       var dt = document.createElement("dt"), dd = document.createElement("dd");
       dt.textContent = l[0]; dd.textContent = l[1]; dl.appendChild(dt); dl.appendChild(dd);
     });
+    dessinerVerso(o);
     $("btn-corriger").onclick = function () {
-      correction = o; fiche = nouvelleFiche(o); fiche.titre = o.titre || "";
+      correction = o; sansVerso(); fiche = nouvelleFiche(o); fiche.titre = o.titre || "";
       $("mode-serie").hidden = true; dessinerFiche(); afficher("fiche");
     };
     // envoyée sur le site (fiche CRH créée, publiée ou non) : sa fiche se modifie là-bas, et revient ici toute seule
@@ -141,7 +143,8 @@
     $("btn-voir-dossier").hidden = !o.dossier;
     $("btn-voir-dossier").onclick = function () { ouvrirDossier(o.dossier); };
     $("btn-corbeille").onclick = function () {
-      confirmer("Mettre « " + (o.titre || o.code) + " » à la corbeille ? Elle disparaît du catalogue et des dossiers. " +
+      confirmer("Mettre « " + (o.titre || o.code) + (o.verso_de ? " » (verso)" : " »") + " à la corbeille ? Elle disparaît du catalogue et des dossiers. " +
+                (o.verso ? "Son verso part avec elle. " : "") +
                 "Ses fichiers restent récupérables sur le Pi, et son code ne sera jamais redonné.", function () {
         api("POST", "/api/oeuvres/" + o.id + "/corbeille").then(function () { afficher("catalogue"); chercher(); }).catch(alerte);
       });
@@ -177,6 +180,42 @@
       });
     };
   }
+  // ---------- recto-verso ----------
+  // Œuvre peinte des deux côtés (un leporello) : le verso se scanne comme une œuvre, rangé avec le recto.
+  function dateTexte(o) { return o.annee ? ((o.vers ? "vers " : "") + (o.mois ? MOIS[o.mois - 1] + " " : "") + o.annee) : ""; }
+  function sansVerso() { versoDe = null; $("mode-verso").hidden = true; }
+  function dessinerVerso(o) {
+    var b = $("oeuvre-verso"); b.innerHTML = "";
+    function bouton(texte, clic) { var x = document.createElement("button"); x.className = "btn"; x.textContent = texte; x.onclick = clic; b.appendChild(x); }
+    function texte(t) { var p = document.createElement("p"); p.className = "discret"; p.textContent = t; b.appendChild(p); }
+    if (o.verso_de) {
+      texte("C'est le verso de « " + ((o.recto && (o.recto.titre || o.recto.code)) || "son recto") + " ».");
+      bouton("↺ Voir le recto", function () { api("GET", "/api/catalogue/" + o.verso_de).then(montrerOeuvre).catch(alerte); });
+      return;
+    }
+    var v = o.verso;
+    if (v && v.etat === "validee") {
+      if (v.vignette) {
+        var img = document.createElement("img"); img.src = v.vignette; img.alt = "Verso"; img.className = "vignette-verso";
+        img.onclick = function () { Visionneuse.ouvrir(v.image, null); }; b.appendChild(img);
+      }
+      texte("Verso" + (dateTexte(v) ? " · " + dateTexte(v) : "") + (v.code ? " (" + v.code + ")" : ""));
+      bouton("↻ Voir le verso", function () { api("GET", "/api/catalogue/" + v.id).then(montrerOeuvre).catch(alerte); });
+    } else if (v) {
+      texte("Le verso est en cours de scan.");
+      bouton("Reprendre le verso", function () { api("GET", "/api/oeuvres/" + v.id).then(ici(ouvrirOeuvre)).catch(alerte); });
+    } else {
+      bouton("Scanner le verso", function () {
+        correction = null; oeuvre = null; versoDe = o;
+        fiche = nouvelleFiche(o); fiche.titre = o.titre || "";
+        $("mode-serie").hidden = true;
+        $("mode-verso").textContent = "Verso de « " + (o.titre || o.code) + " » : vérifiez la date de réalisation du verso";
+        $("mode-verso").hidden = false;
+        dessinerFiche(); afficher("fiche");
+      });
+    }
+  }
+
   // ---------- dossiers des archives ----------
   var dossierCourant = "";
   function taille(o) {
@@ -269,7 +308,7 @@
       liste.slice(0, 12).forEach(function (o) { c.appendChild(vignette(o)); });
     }).catch(function () {});
   }
-  $("btn-nouvelle").onclick = function () { correction = null; oeuvre = null; $("mode-serie").hidden = true; fiche = nouvelleFiche(); dessinerFiche(); afficher("fiche"); };
+  $("btn-nouvelle").onclick = function () { correction = null; oeuvre = null; sansVerso(); $("mode-serie").hidden = true; fiche = nouvelleFiche(); dessinerFiche(); afficher("fiche"); };
   $("btn-reprendre").onclick = function () {
     // relire l'œuvre : un scan ou un envoi a pu finir depuis l'arrivée sur l'accueil
     var g = generation;
@@ -385,18 +424,19 @@
       return;
     }
     var corps = { titre: fiche.titre, serie_id: fiche.serie_id, format: fiche.format, annee: fiche.annee,
-                  mois: fiche.mois, vers: fiche.vers, techniques: fiche.techniques, lieu: fiche.lieu || "" };
+                  mois: fiche.mois, vers: fiche.vers, techniques: fiche.techniques, lieu: fiche.lieu || "",
+                  verso_de: versoDe ? versoDe.id : null };
     retenirLieu();
     var p = oeuvre && (oeuvre.etat === "attente" || oeuvre.etat === "verification")
       ? api("PUT", "/api/oeuvres/" + oeuvre.id, corps) : api("POST", "/api/oeuvres", corps);
-    p.then(ici(ouvrirOeuvre)).catch(alerte);
+    p.then(ici(function (o) { sansVerso(); ouvrirOeuvre(o); })).catch(alerte);
   };
 
   // ---------- scan & vérification ----------
   function resumeTexte(o) {
     var noms = o.techniques.map(function (id) { var t = ref.techniques.filter(function (x) { return x.id === id; })[0]; return t ? t.nom.toLowerCase() : ""; });
     var date = o.annee ? ((o.vers ? "vers " : "") + (o.mois ? MOIS[o.mois - 1] + " " : "") + o.annee) : "";
-    return [o.titre || "Sans titre", o.serie ? "série « " + o.serie + " »" : "", noms.join(", "), date].filter(Boolean).join(" · ");
+    return [o.verso_de ? "Verso" : "", o.titre || "Sans titre", o.serie ? "série « " + o.serie + " »" : "", noms.join(", "), date].filter(Boolean).join(" · ");
   }
   function ouvrirOeuvre(o) {
     oeuvre = o; correction = null;
@@ -652,7 +692,7 @@
   $("btn-suivante").onclick = function () {
     var garde = oeuvre.serie_id ? oeuvre : {};   // mode série : on garde les choix
     fiche = nouvelleFiche(garde);
-    oeuvre = null; correction = null;
+    oeuvre = null; correction = null; sansVerso();
     $("mode-serie").hidden = !garde.serie_id;
     dessinerFiche(); afficher("fiche");
   };

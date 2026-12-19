@@ -78,9 +78,21 @@ def _lire(c, oid: Optional[int] = None) -> list[dict]:
     noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}
     rows = c.execute("""SELECT oeuvres.*, series.nom AS serie FROM oeuvres
                         LEFT JOIN series ON series.id = oeuvres.serie_id
-                        WHERE etat='validee'""" + (" AND oeuvres.id=?" if oid else "") +
+                        WHERE etat='validee'""" + (" AND oeuvres.id=?" if oid else " AND verso_de IS NULL") +
                      " ORDER BY validee_le, oeuvres.id", (oid,) if oid else ()).fetchall()
-    return [_fiche(c, r, noms) for r in rows]
+    out = []
+    for r in rows:
+        f = _fiche(c, r, noms)
+        if r["verso_de"]:
+            f["verso_de"] = r["verso_de"]
+        else:
+            # œuvre peinte des deux côtés : le verso enregistré, que le site joint à la fiche du recto
+            v = c.execute("SELECT * FROM oeuvres WHERE verso_de=? AND etat='validee' ORDER BY id DESC LIMIT 1",
+                          (r["id"],)).fetchone()
+            f["verso"] = ({"id": v["id"], "code": v["code"], "annee": v["annee"], "mois": v["mois"],
+                           "vers": bool(v["vers"]), "source": _source(v)} if v else None)
+        out.append(f)
+    return out
 
 
 def _une(oid: int) -> dict:

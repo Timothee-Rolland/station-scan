@@ -76,6 +76,12 @@ def _oeuvre(c, oid: int) -> dict:
     if o["serie_id"]:
         s = c.execute("SELECT nom FROM series WHERE id=?", (o["serie_id"],)).fetchone()
         o["serie"] = s["nom"] if s else None
+    if o.get("verso_de"):
+        r = c.execute("SELECT id, code, titre, etat FROM oeuvres WHERE id=?", (o["verso_de"],)).fetchone()
+        o["recto"] = dict(r) if r else None
+    else:
+        v = _verso_de(c, oid)
+        o["verso"] = {"id": v["id"], "code": v["code"], "etat": v["etat"]} if v else None
     return o
 
 
@@ -327,6 +333,27 @@ class Fiche(BaseModel):
     vers: bool = False
     techniques: list[int] = []
     lieu: Optional[str] = Field(default=None, max_length=200)
+    verso_de: Optional[int] = None      # verso d'une œuvre peinte des deux côtés : son recto
+
+
+VERSO = "Verso"   # dossier du verso, dans celui du recto
+
+
+def _verso_de(c, oid: int) -> Optional[dict]:
+    """Verso vivant d'une œuvre (en cours ou enregistré), ou None."""
+    return _row(c.execute("""SELECT * FROM oeuvres WHERE verso_de=? AND etat NOT IN ('annulee','corbeille')
+                             ORDER BY id DESC LIMIT 1""", (oid,)).fetchone())
+
+
+def _code_verso(c, code_recto: str, oid: int) -> str:
+    """Code du verso : celui du recto suivi de V (sans tiret : les fichiers « code-… » du recto restent à part)."""
+    n = 1
+    while True:
+        code = f"{code_recto}V" + (str(n) if n > 1 else "")
+        if not c.execute("""SELECT 1 FROM oeuvres WHERE code=? AND id!=?
+                            UNION SELECT 1 FROM codes_retires WHERE code=?""", (code, oid, code)).fetchone():
+            return code
+        n += 1
 
 
 def _lieu(c, nom: Optional[str]) -> Optional[str]:
@@ -362,10 +389,19 @@ def creer(f: Fiche):
     if f.format not in {x["id"] for x in FORMATS}:
         raise HTTPException(422, "Format inconnu")
     with db.tx() as c:
+        if f.verso_de:     # verso d'une œuvre enregistrée : même œuvre, scannée de l'autre côté
+            r = c.execute("SELECT etat, verso_de FROM oeuvres WHERE id=?", (f.verso_de,)).fetchone()
+            if not r or r["etat"] != "validee":
+                raise HTTPException(409, "Le recto doit d'abord être enregistré")
+            if r["verso_de"]:
+                raise HTTPException(409, "Cette œuvre est déjà un verso")
+            if _verso_de(c, f.verso_de):
+                raise HTTPException(409, "Cette œuvre a déjà un verso")
         cur = c.execute("""INSERT INTO oeuvres (titre, serie_id, format, annee, mois, vers,
-                           techniques, plusieurs_parties, lieu) VALUES (?,?,?,?,?,?,?,?,?)""",
+                           techniques, plusieurs_parties, lieu, verso_de) VALUES (?,?,?,?,?,?,?,?,?,?)""",
                         ((f.titre or "").strip() or None, f.serie_id, f.format, f.annee, f.mois,
-                         int(f.vers), json.dumps(f.techniques), int(f.format == "plusieurs"), _lieu(c, f.lieu)))
+                         int(f.vers), json.dumps(f.techniques), int(f.format == "plusieurs"), _lieu(c, f.lieu),
+                         f.verso_de))
         if f.serie_id:  # la série retient les derniers choix
             c.execute("UPDATE series SET techniques=?, format=COALESCE(format,?), annee=COALESCE(annee,?) WHERE id=?",
                       (json.dumps(f.techniques), f.format, f.annee, f.serie_id))
@@ -624,7 +660,10 @@ def _valider(oid: int):
         if not parties or any(p["etat"] != "pret" for p in o["parties"]):
             raise HTTPException(409, "Il reste un scan en cours ou en erreur")
         o_brut = c.execute("SELECT sens, assemblage FROM oeuvres WHERE id=?", (oid,)).fetchone()
-        code = _nouveau_code(c, o)
+        recto = _row(c.execute("SELECT * FROM oeuvres WHERE id=?", (o["verso_de"],)).fetchone()) if o.get("verso_de") else None
+        if recto and recto["etat"] != "validee":
+            raise HTTPException(409, "Le recto de ce verso n'est plus dans le catalogue")
+        code = _code_verso(c, recto["code"], oid) if recto else _nouveau_code(c, o)
         larg = haut = 0.0
         for p in parties:  # parties posées côte à côte
             larg += round(p["largeur_px"] / p["dpi"] * 2.54, 1)
@@ -632,7 +671,8 @@ def _valider(oid: int):
         noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}
         fiche = dict(o, code=code, largeur_cm=larg, hauteur_cm=haut,
                      techniques_noms=[noms[t] for t in o["techniques"] if t in noms])
-    dossier = rangement.dossier_relatif(fiche)
+    # le verso se range dans le dossier de son recto
+    dossier = f"{_archive(recto).relative_to(config.ARCHIVE_DIR).as_posix()}/{VERSO}" if recto else rangement.dossier_relatif(fiche)
     lib = rangement.libelle(fiche)
     final = config.ARCHIVE_DIR / dossier
     if final.exists():
@@ -852,6 +892,12 @@ def mettre_a_la_corbeille(oid: int):
             if o["etat"] != "validee":
                 raise HTTPException(409, "Seule une œuvre enregistrée peut aller à la corbeille")
             _verifier_pas_publiee(o)
+            if o.get("verso_de"):    # le verso suit son recto : sur le site, il se retire là-bas
+                _verifier_pas_publiee(_oeuvre(c, o["verso_de"]))
+            verso = _verso_de(c, oid)
+            if verso and (verso["id"] in _corrections or
+                          (_enregistrements.get(verso["id"]) or {}).get("etat") == "en_cours"):
+                raise HTTPException(409, "Le verso de cette œuvre est en train d'être enregistré, patiente un peu")
             dest = config.TRASH_DIR / f"oeuvre-{oid}-{o['code']}-{int(time.time())}"
             dest.mkdir(parents=True)
             arch = _archive(o)
@@ -862,6 +908,13 @@ def mettre_a_la_corbeille(oid: int):
                 shutil.move(str(v), str(dest / "web" / v.name))
             c.execute("UPDATE oeuvres SET etat='corbeille' WHERE id=?", (oid,))
             c.execute("INSERT OR IGNORE INTO codes_retires (code) VALUES (?)", (o["code"],))
+            if verso:   # son dossier est parti avec celui du recto ; ses versions web le suivent
+                for v in config.WEB_DIR.glob(f"{verso['code']}-*") if verso["code"] else []:
+                    shutil.move(str(v), str(dest / "web" / v.name))
+                c.execute("UPDATE oeuvres SET etat=CASE WHEN etat='validee' THEN 'corbeille' ELSE 'annulee' END WHERE id=?",
+                          (verso["id"],))
+                if verso["code"]:
+                    c.execute("INSERT OR IGNORE INTO codes_retires (code) VALUES (?)", (verso["code"],))
     return {"ok": True, "corbeille": dest.name}
 
 
@@ -887,7 +940,8 @@ def catalogue(limite: int = 60, q: str = ""):
         noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}
         rows = c.execute("""SELECT oeuvres.*, series.nom AS serie FROM oeuvres
                              LEFT JOIN series ON series.id = oeuvres.serie_id
-                             WHERE etat='validee' ORDER BY validee_le DESC, oeuvres.id DESC""").fetchall()
+                             WHERE etat='validee' AND verso_de IS NULL
+                             ORDER BY validee_le DESC, oeuvres.id DESC""").fetchall()
         out = []
         for r in rows:
             d = dict(r, techniques=json.loads(r["techniques"]))
@@ -910,6 +964,18 @@ def _entree_catalogue(c, d: dict) -> dict:
     d["vignette"] = _url(config.WEB_DIR / f"{d['code']}-{imaging.VIGNETTE_PX}.webp")
     d["image"] = _url(config.WEB_DIR / f"{d['code']}-2000.webp")
     d.pop("assemblage", None)
+    if d.get("verso_de"):       # un verso s'ouvre aussi seul : son recto
+        r = c.execute("SELECT id, code, titre FROM oeuvres WHERE id=?", (d["verso_de"],)).fetchone()
+        d["recto"] = dict(r) if r else None
+    else:                       # recto : son verso, enregistré ou en cours
+        v = _verso_de(c, d["id"])
+        d["verso"] = None
+        if v:
+            d["verso"] = {"id": v["id"], "code": v["code"], "etat": v["etat"], "annee": v["annee"],
+                          "mois": v["mois"], "vers": bool(v["vers"])}
+            if v["etat"] == "validee":
+                d["verso"]["image"] = _url(config.WEB_DIR / f"{v['code']}-2000.webp")
+                d["verso"]["vignette"] = _url(config.WEB_DIR / f"{v['code']}-{imaging.VIGNETTE_PX}.webp")
     return d
 
 
@@ -991,9 +1057,17 @@ def _corriger(oid: int, f: Correction) -> dict:
                 c.execute(f"UPDATE oeuvres SET {k}=? WHERE id=?", (round(getattr(f, k), 1), oid))
         c.execute("UPDATE oeuvres SET modifiee_le=datetime('now','localtime') WHERE id=?", (oid,))
         o = _oeuvre(c, oid)
-        # code provisoire (année inconnue, « XX ») : il devient définitif dès que l'année est connue
-        if "-XX-" in f"-{ancien_code}-" and o["annee"]:
-            o["code"] = _nouveau_code(c, o)
+        recto = _row(c.execute("SELECT * FROM oeuvres WHERE id=?", (o["verso_de"],)).fetchone()) if o.get("verso_de") else None
+        # code provisoire (année inconnue, « XX ») : il devient définitif dès que l'année est connue ;
+        # celui d'un verso suit le code de son recto
+        nouveau_code = None
+        if recto:
+            if not ancien_code.startswith(recto["code"] + "V"):
+                nouveau_code = _code_verso(c, recto["code"], oid)
+        elif "-XX-" in f"-{ancien_code}-" and o["annee"]:
+            nouveau_code = _nouveau_code(c, o)
+        if nouveau_code:
+            o["code"] = nouveau_code
             c.execute("UPDATE oeuvres SET code=? WHERE id=?", (o["code"], oid))
             c.execute("INSERT OR IGNORE INTO codes_retires (code) VALUES (?)", (ancien_code,))
             for v in config.WEB_DIR.glob(f"{ancien_code}-*.webp"):
@@ -1001,7 +1075,13 @@ def _corriger(oid: int, f: Correction) -> dict:
         noms = {t["id"]: t["nom"] for t in c.execute("SELECT id, nom FROM techniques")}
         fiche = dict(o, serie=o.get("serie"), techniques_noms=[noms[t] for t in o["techniques"] if t in noms])
         dossier, lib = rangement.dossier_relatif(fiche), rangement.libelle(fiche)
+        if recto:        # le verso reste dans le dossier de son recto, sous le même nom
+            dossier = f"{_archive(recto).relative_to(config.ARCHIVE_DIR).as_posix()}/{VERSO}"
         arch = config.ARCHIVE_DIR / dossier
+        if arch == ancien_arch and recto and arch.exists():   # dossier fixe : seuls les fichiers changent de nom
+            ancien_orig = rangement.trouver_detoure(arch) or rangement.trouver_original(arch)
+            if ancien_orig:
+                rangement.renommer(arch, ancien_orig.stem, lib)
         if arch != ancien_arch:
             if arch.exists():
                 raise HTTPException(409, "Une autre œuvre porte déjà ce nom dans les archives")
@@ -1036,7 +1116,22 @@ def _corriger(oid: int, f: Correction) -> dict:
     if o["code"] != ancien_code:
         nouvelle["codes_precedents"] = ancienne.get("codes_precedents", []) + [ancien_code]
     _ecrire_fiches(arch, nouvelle, d)
+    _suivre_verso(oid, o)
     return o
+
+
+def _suivre_verso(oid: int, recto: dict) -> None:
+    """Le verso enregistré d'une œuvre corrigée prend son titre, sa série, ses techniques et son lieu
+    (sa date reste la sienne) ; son dossier, dans celui du recto, a pu bouger avec lui."""
+    with db.tx() as c:
+        v = _verso_de(c, oid)
+        if not v or v["etat"] != "validee":
+            return
+        c.execute("UPDATE oeuvres SET dossier=? WHERE id=?",
+                  (f"{_archive(recto).relative_to(config.ARCHIVE_DIR).as_posix()}/{VERSO}", v["id"]))
+    _corriger(v["id"], Correction(titre=recto.get("titre"), serie_id=recto.get("serie_id"), annee=v["annee"],
+                                  mois=v["mois"], vers=bool(v["vers"]), techniques=recto["techniques"],
+                                  lieu=recto.get("lieu") or ""))
 
 
 # ---------- fichiers ----------
